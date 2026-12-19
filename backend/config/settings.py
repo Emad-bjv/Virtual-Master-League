@@ -28,15 +28,13 @@ from dotenv import load_dotenv
 
 env_file = BASE_DIR / '.env'
 if env_file.exists():
-    load_dotenv(env_file, override=True)
-    # Clear DATABASE_URL from memory if it was commented out in .env
-    with open(env_file, 'r', encoding='utf-8') as f:
-        env_content = f.read()
-        if 'DATABASE_URL=' not in env_content or env_content.strip().startswith('# DATABASE_URL'):
-            os.environ.pop('DATABASE_URL', None)
+    load_dotenv(env_file, override=False)
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-uu#!f=3v)e=wo^gl5q!mqhf$)iyj=031#iuvn0t&28(6--)1_+')
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', '')
+if not SECRET_KEY:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('Set DJANGO_SECRET_KEY in the environment.')
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
@@ -45,7 +43,7 @@ allowed_hosts_env = os.environ.get('ALLOWED_HOSTS')
 if allowed_hosts_env:
     ALLOWED_HOSTS = [h.strip() for h in allowed_hosts_env.split(',') if h.strip()]
 else:
-    ALLOWED_HOSTS = ['*'] if DEBUG else ['testserver', 'localhost', '127.0.0.1', '.onrender.com', '.netlify.app']
+    ALLOWED_HOSTS = ['testserver', 'localhost', '127.0.0.1']
 
 # CORS & CSRF Settings
 cors_allowed_env = os.environ.get('CORS_ALLOWED_ORIGINS')
@@ -53,7 +51,7 @@ if cors_allowed_env:
     CORS_ALLOWED_ORIGINS = [o.strip() for o in cors_allowed_env.split(',') if o.strip()]
     CORS_ALLOW_ALL_ORIGINS = False
 else:
-    CORS_ALLOW_ALL_ORIGINS = DEBUG
+    CORS_ALLOW_ALL_ORIGINS = False
     CORS_ALLOWED_ORIGINS = [
         'http://localhost:3000',
         'http://127.0.0.1:3000',
@@ -219,7 +217,7 @@ def _get_database_config():
     db_port = int(os.environ.get('DB_PORT', 5432))
     db_name = os.environ.get('DB_NAME', 'vml_db')
     db_user = os.environ.get('DB_USER', 'vml_user')
-    db_password = os.environ.get('DB_PASSWORD', 'vml_password')
+    db_password = os.environ.get('DB_PASSWORD', '')
 
     try:
         import socket
