@@ -49,3 +49,16 @@ review_results.md
 # Scratch/Raw Extract folders
 New folder/
 New folder (2)/
+
+# Database backups and local environment variants
+*.bak
+*.sqlite3-*
+*.db-*
+*.pkl
+.env.*
+!.env.example
+!.env.production.example
+!.env.development
+/backend/media/uploads/
+/backend/media/avatars/
+/scratch/
