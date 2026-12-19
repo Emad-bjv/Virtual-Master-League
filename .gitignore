@@ -58,3 +58,6 @@ New folder (2)/
 /missing_players.txt
 /missing_from_server_list.md
 /server_delap.png
+
+# Local AI development tooling
+.gemini/
