@@ -9,16 +9,16 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/api': {
-        target: 'http://37.32.36.252',
+        target: process.env.VML_DEV_BACKEND_URL || 'http://127.0.0.1:9000',
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://37.32.36.252',
+        target: process.env.VML_DEV_BACKEND_URL || 'http://127.0.0.1:9000',
         ws: true,
         changeOrigin: true,
       },
       '/media': {
-        target: 'http://37.32.36.252',
+        target: process.env.VML_DEV_BACKEND_URL || 'http://127.0.0.1:9000',
         changeOrigin: true,
       },
     },
