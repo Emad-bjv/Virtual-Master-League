@@ -2203,7 +2203,7 @@ export default function AdminDashboard({
 
   const handleRegisterCoachSubmit = async (e) => {
     e.preventDefault();
-    if (!newCoach.coachName || !newCoach.clubName) {
+    if (!newCoach.coachName.trim() || !newCoach.clubName) {
       showNotification('لطفاً نام مربی و نام باشگاه را وارد کنید.', 'error');
       return;
     }
@@ -2213,7 +2213,8 @@ export default function AdminDashboard({
         club_name: newCoach.clubName,
         budget: parseFloat(newCoach.budget) || 850000000,
         wage_cap: parseFloat(newCoach.wageCap) || 10000,
-        username: newCoach.coachName || '',
+        username: newCoach.coachName.trim(),
+        password: newCoach.password,
       });
       showNotification(`مربی «${newCoach.coachName}» برای باشگاه «${newCoach.clubName}» با موفقیت ثبت شد!`);
       loadMatchesAndWeeks();
@@ -8078,7 +8079,7 @@ export default function AdminDashboard({
             <form onSubmit={handleRegisterCoachSubmit} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-slate-300 font-bold block mb-1">نام و نام خانوادگی سرمربی *</label>
+                  <label className="text-slate-300 font-bold block mb-1">نام کاربری مربی *</label>
                   <input
                     type="text"
                     required
@@ -8088,6 +8089,17 @@ export default function AdminDashboard({
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:border-cyan-400 focus:outline-none"
                   />
                 </div>
+                <label className="block text-sm text-gray-300">
+                  رمز عبور (فقط برای مربی جدید)
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    className="mt-1 w-full bg-gray-800 text-white rounded-lg p-2.5 border border-gray-700"
+                    value={newCoach.password}
+                    onChange={(e) => setNewCoach({ ...newCoach, password: e.target.value })}
+                  />
+                </label>
+
 
                 <div>
                   <label className="text-slate-300 font-bold block mb-1">نام باشگاه / تیم *</label>

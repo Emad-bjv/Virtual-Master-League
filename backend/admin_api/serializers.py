@@ -1,3 +1,4 @@
+from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 from users.models import User
 from economy.models import StorePackage, Transaction
@@ -25,13 +26,19 @@ class UserSerializer(serializers.ModelSerializer):
             'password': {'write_only': True, 'required': False}
         }
 
-    def create(self, validated_data):
-        password = validated_data.pop('password', None)
-        user = super().create(validated_data)
+    def validate(self, attrs):
+        password = attrs.get('password')
         if password:
-            user.set_password(password)
-            user.save(update_fields=['password'])
-        return user
+            validate_password(password, self.instance or User(username=attrs.get('username', '')))
+        elif self.instance is None:
+            raise serializers.ValidationError({'password': 'A password is required.'})
+        return attrs
+
+    def create(self, validated_data):
+        password = validated_data.pop('password')
+        user = User(username=validated_data['username'])
+        user.set_password(password)
+        return super().create({**validated_data, 'password': user.password})
 
     def update(self, instance, validated_data):
         password = validated_data.pop('password', None)

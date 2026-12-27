@@ -28,11 +28,18 @@ The calendar also reserves time for [cup fixtures](backend/matches/cup_engine.py
 | Review the table | [League standings in React](frontend/src/components/team/LeagueStandingsTable.jsx) |
 | Track club finances | [Economy services](backend/economy/services.py) |
 
+## Create accounts
+
+From `backend/`, run `python manage.py createsuperuser` after migrations. Sign in with that account to register a club. Enter a password for a new coach or leave it blank to link an existing, unassigned coach. The server checks account permissions even in debug mode.
+
+The optional roster setup creates coaches with password login disabled. Use `python manage.py changepassword USERNAME` to set an individual password before first sign-in. Existing passwords are preserved. Accounts that previously relied on a default password or legacy plaintext storage need a password reset.
+
 ## Verify the implementation
 
 From `backend/`, use an isolated Python environment with [backend dependencies](backend/requirements.txt) installed. Use [the example configuration](backend/.env.example) with local development values. The [Django test configuration](backend/config/settings.py) selects SQLite for the test command. Live messaging uses Redis.
 
 ```sh
+python manage.py test teams.test_registration
 python manage.py test matches.tests.CupEngineTestCase
 python manage.py test integration_tests.test_full_match_cycle
 ```

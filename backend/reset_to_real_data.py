@@ -215,9 +215,9 @@ def reset_db():
                 defaults={'formation': t.default_formation, 'is_submitted': False}
             )
 
-        # Apply official coach credentials for all 18 clubs
-        from setup_official_coaches import apply_official_credentials
-        apply_official_credentials()
+        # Assign coaches without resetting passwords
+        from setup_official_coaches import assign_official_coaches
+        assign_official_coaches()
 
     # 4. Clean & Seed Complete Store Packages (Gems and Virtual Budget)
     print("Re-seeding Store Packages...")

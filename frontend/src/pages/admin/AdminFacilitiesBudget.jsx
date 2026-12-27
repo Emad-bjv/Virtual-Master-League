@@ -15,7 +15,7 @@ const AdminFacilitiesBudget = () => {
 
   const [newCoachForm, setNewCoachForm] = useState({
     club_name: '',
-    username: '',
+    username: '', password: '',
     budget: 850000000,
     wage_cap: 10000
   });
@@ -78,10 +78,9 @@ const AdminFacilitiesBudget = () => {
       const headers = { Authorization: `Bearer ${localStorage.getItem('access_token')}` };
       await axios.post('/api/teams/admin_register_coach/', newCoachForm, { headers });
       alert('تیم و مربی جدید ثبت شد.');
-      setNewCoachForm({ club_name: '', username: '', budget: 850000000, wage_cap: 10000 });
+      setNewCoachForm({ club_name: '', username: '', password: '', budget: 850000000, wage_cap: 10000 });
       fetchTeams();
     } catch (error) {
-      console.error('Error registering coach:', error);
       alert(error.response?.data?.error || 'خطا در ثبت مربی.');
     }
   };
@@ -212,6 +211,17 @@ const AdminFacilitiesBudget = () => {
               onChange={(e) => setNewCoachForm({ ...newCoachForm, username: e.target.value })}
             />
           </div>
+          <label className="block text-sm text-gray-300">
+            رمز عبور (فقط برای مربی جدید)
+            <input
+              type="password"
+              autoComplete="new-password"
+              className="mt-1 w-full bg-gray-800 text-white rounded-lg p-2.5 border border-gray-700"
+              value={newCoachForm.password}
+              onChange={(e) => setNewCoachForm({ ...newCoachForm, password: e.target.value })}
+            />
+          </label>
+
 
           <div>
             <label className="block text-gray-400 text-sm mb-1">بودجه اولیه</label>

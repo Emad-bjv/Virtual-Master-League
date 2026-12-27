@@ -1,5 +1,5 @@
-from django.conf import settings
-from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from rest_framework import status, permissions, generics
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -48,8 +48,7 @@ class CoachPasswordLoginView(APIView):
         username = str(raw_username).strip()
         norm_username = normalize_text_and_digits(username)
         fa_norm_username = normalize_text_and_digits(username)
-        password = str(raw_password).strip()
-        norm_password = normalize_text_and_digits(password)
+        password = str(raw_password)
 
         # 1. Look up user with all variations
         user = None
@@ -89,72 +88,11 @@ class CoachPasswordLoginView(APIView):
         if not user:
             return Response({'error': 'نام کاربری یا رمز عبور اشتباه است.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        # 3. Check password (strict check + normalized digits check)
-        is_password_correct = user.check_password(password) or user.check_password(norm_password)
-
-        # Fallback 1: Plaintext password match in DB (auto-upgrade to secure hash)
-        if not is_password_correct:
-            if user.password == password or user.password == norm_password:
-                user.set_password(password)
-                user.save(update_fields=['password'])
-                is_password_correct = True
-
-        # Fallback 2: Legacy / uninitialized coach accounts
-        if not is_password_correct and (not user.has_usable_password() or not user.password):
-            if password in ['123456', 'admin', norm_username, username]:
-                user.set_password(password)
-                user.save(update_fields=['password'])
-                is_password_correct = True
-
-        if not is_password_correct:
+        if not user.check_password(password):
             return Response({'error': 'نام کاربری یا رمز عبور اشتباه است.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         if not user.is_active:
             return Response({'error': 'حساب کاربری شما غیرفعال شده است. لطفاً با ادمین تماس بگیرید.'}, status=status.HTTP_403_FORBIDDEN)
-
-        refresh = RefreshToken.for_user(user)
-
-        return Response(
-            {
-                "access": str(refresh.access_token),
-                "refresh": str(refresh),
-                "user": UserSerializer(user).data
-            },
-            status=status.HTTP_200_OK
-        )
-
-
-class QuickLoginView(APIView):
-    """
-    Fast 1-click JWT authentication for development / testing.
-    """
-    authentication_classes = []
-    permission_classes = [permissions.AllowAny]
-
-    def post(self, request):
-        from django.http import Http404
-        if not settings.DEBUG:
-            raise Http404("Quick login is not available in production.")
-
-        role = request.data.get('role', 'coach')
-        is_admin = (role == 'admin')
-
-        target_username = 'admin' if is_admin else 'coach_milan'
-
-        user, created = User.objects.get_or_create(
-            username=target_username,
-            defaults={
-                'virtual_dollars': 1000000.00,
-                'role': role,
-                'is_staff': is_admin,
-                'is_superuser': is_admin,
-            }
-        )
-
-        user.role = role
-        user.is_staff = is_admin
-        user.is_superuser = is_admin
-        user.save(update_fields=['role', 'is_staff', 'is_superuser'])
 
         refresh = RefreshToken.for_user(user)
 
@@ -288,26 +226,29 @@ class AdminManagementView(APIView):
         else:
             # Create new admin user
             username = str(data.get('username', '')).strip()
-            password = str(data.get('password', '')).strip()
+            password = data.get('password')
             full_name = str(data.get('full_name', '')).strip()
 
             if not username:
                 return Response({'error': 'نام کاربری الزامی است.'}, status=status.HTTP_400_BAD_REQUEST)
-            if not password or len(password) < 4:
-                return Response({'error': 'کلمه عبور باید حداقل ۴ کاراکتر باشد.'}, status=status.HTTP_400_BAD_REQUEST)
+            if not isinstance(password, str) or not password.strip():
+                return Response({'error': 'رمز عبور الزامی است.'}, status=400)
+            try:
+                validate_password(password, User(username=username, full_name=full_name))
+            except ValidationError as exc:
+                return Response({'error': ' '.join(exc.messages)}, status=400)
 
             if User.objects.filter(username__iexact=username).exists():
                 return Response({'error': 'کاربری با این نام کاربری از قبل وجود دارد.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            new_user = User.objects.create(
+            new_user = User.objects.create_user(
+                password=password,
                 username=username,
                 full_name=full_name,
                 role='admin',
                 is_staff=True,
                 is_superuser=(admin_role == 'superadmin'),
             )
-            new_user.set_password(password)
-            new_user.save()
 
             AdminProfile.objects.create(
                 user=new_user,
@@ -347,7 +288,14 @@ class AdminDetailManagementView(APIView):
                 return Response({'error': 'شما نمی‌توانید حساب کاربری خودتان را غیرفعال کنید.'}, status=status.HTTP_400_BAD_REQUEST)
             target_user.is_active = bool(data['is_active'])
         if 'password' in data and data['password']:
-            target_user.set_password(str(data['password']).strip())
+            password = data['password']
+            if not isinstance(password, str) or not password.strip():
+                return Response({'error': 'رمز عبور معتبر نیست.'}, status=400)
+            try:
+                validate_password(password, target_user)
+            except ValidationError as exc:
+                return Response({'error': ' '.join(exc.messages)}, status=400)
+            target_user.set_password(password)
 
         profile, _ = AdminProfile.objects.get_or_create(user=target_user)
         if 'admin_role' in data:

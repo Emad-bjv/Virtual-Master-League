@@ -47,7 +47,7 @@ export const cachedGet = async (url, config = {}, ttlMs = 25000) => {
 // Request Interceptor: Attach JWT Bearer token if available (skip for auth login endpoints)
 api.interceptors.request.use(
   (config) => {
-    const isAuthLogin = config.url && (config.url.includes('/users/auth/login') || config.url.includes('/users/auth/quick'));
+    const isAuthLogin = config.url && (config.url.includes('/users/auth/login'));
     if (!isAuthLogin) {
       const token = localStorage.getItem('vml_token') || localStorage.getItem('access_token');
       if (token && token !== 'null' && token !== 'undefined') {
@@ -90,7 +90,6 @@ api.interceptors.response.use(
 
 export const authApi = {
   login: (username, password) => api.post('/users/auth/login/', { username, password }),
-  quickLogin: (role) => api.post('/users/auth/quick/', { role }),
   getProfile: () => cachedGet('/users/me/', {}, 30000),
   updateProfile: (data) => api.patch('/users/me/', data),
   getLeaderboard: () => cachedGet('/users/leaderboard/', {}, 45000),

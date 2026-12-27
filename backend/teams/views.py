@@ -1,5 +1,7 @@
 from decimal import Decimal, InvalidOperation
-from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from rest_framework import viewsets, status, permissions, views
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -10,24 +12,13 @@ from .serializers import (
 )
 
 
-class IsAdminOrDebug(permissions.BasePermission):
-    """
-    Locks down admin-only actions in production.
-
-    While DEBUG is enabled (local development / the E2E test harness) the
-    endpoints stay open for convenience and for the anonymous E2E suite;
-    once DEBUG is off, only authenticated admins (is_staff / is_superuser
-    / role='admin') may call them.
-    """
-
+class IsLeagueAdmin(permissions.BasePermission):
     def has_permission(self, request, view):
-        if getattr(settings, 'DEBUG', False):
-            return True
         user = request.user
         return bool(
             user
             and user.is_authenticated
-            and (user.is_staff or user.is_superuser or getattr(user, 'role', '') == 'admin')
+            and (user.is_staff or user.is_superuser or getattr(user, 'role', '') in ('admin', 'superadmin'))
         )
 
 # Global Live Stream Config Storage (Default to Aparat VML.Emad)
@@ -66,11 +57,13 @@ class TeamViewSet(viewsets.ModelViewSet):
         return TeamSerializer
 
     def get_permissions(self):
+        if self.action == 'live_stream' and self.request.method not in permissions.SAFE_METHODS:
+            return [IsLeagueAdmin()]
         if self.action in ['list', 'retrieve', 'live_stream']:
             return [permissions.AllowAny()]
         if self.action == 'submit_gameplan' and self.request.method in permissions.SAFE_METHODS:
             return [permissions.AllowAny()]
-        return [permissions.IsAuthenticated(), IsManagerOrAdminOrReadOnly()]
+        return super().get_permissions()
 
     def get_throttles(self):
         if self.action in ['admin_adjust_budget', 'admin_override_facility', 'admin_update_player', 'admin_register_coach']:
@@ -604,7 +597,7 @@ class TeamViewSet(viewsets.ModelViewSet):
 
     # === ADMIN MANAGEMENT ACTIONS ===
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def admin_update_player(self, request):
         player_id = request.data.get('player_id')
         reason = request.data.get('reason', '')
@@ -662,7 +655,7 @@ class TeamViewSet(viewsets.ModelViewSet):
         except Player.DoesNotExist:
             return Response({'error': 'Player not found'}, status=status.HTTP_404_NOT_FOUND)
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def admin_override_facility(self, request):
         team_id = request.data.get('team_id', 1)
         facility_name = request.data.get('facility')
@@ -693,7 +686,7 @@ class TeamViewSet(viewsets.ModelViewSet):
         except Team.DoesNotExist:
             return Response({'error': 'Team not found'}, status=status.HTTP_404_NOT_FOUND)
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def admin_adjust_budget(self, request):
         team_id = request.data.get('team_id', 1)
         amount = float(request.data.get('amount', 0))
@@ -717,11 +710,12 @@ class TeamViewSet(viewsets.ModelViewSet):
         except Team.DoesNotExist:
             return Response({'error': 'Team not found'}, status=status.HTTP_404_NOT_FOUND)
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
+    @transaction.atomic
     def admin_register_coach(self, request):
         """
         Registers a new club (team) from the admin dashboard's "Register Coach" form.
-        Accepts club_name, budget, wage_cap and optionally phone_number to bind a manager.
+        New coaches need a password. Existing coaches keep their credentials.
         """
         from users.models import User
 
@@ -744,22 +738,24 @@ class TeamViewSet(viewsets.ModelViewSet):
         password = request.data.get('password') or request.data.get('coach_password')
         if username:
             username = str(username).strip()
-            manager, created = User.objects.get_or_create(
-                username=username,
-                defaults={'role': 'coach', 'virtual_dollars': 1000000.00}
-            )
-            if password:
-                manager.set_password(str(password).strip())
-                manager.save()
-            elif created:
-                manager.set_password('123456')
-                manager.save()
-
-            if hasattr(manager, 'team') and manager.team is not None:
-                return Response(
-                    {'error': 'این نام کاربری قبلاً برای تیم دیگری ثبت شده است.'},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
+            if not username or len(username) > 50:
+                return Response({'error': 'نام کاربری معتبر نیست.'}, status=400)
+            manager = User.objects.select_for_update().filter(username__iexact=username).first()
+            if manager is None:
+                if not isinstance(password, str) or not password.strip():
+                    return Response({'error': 'برای مربی جدید رمز عبور وارد کنید.'}, status=400)
+                try:
+                    validate_password(password, User(username=username))
+                except ValidationError as exc:
+                    return Response({'error': ' '.join(exc.messages)}, status=400)
+                manager = User.objects.create_user(username=username, password=password)
+            elif (manager.role != 'coach' or manager.is_staff or manager.is_superuser
+                  or not manager.is_active or Team.objects.filter(manager=manager).exists()):
+                return Response({'error': 'این حساب برای ثبت مربی در دسترس نیست.'}, status=400)
+            elif password:
+                return Response({'error': 'برای مربی موجود رمز عبور را خالی بگذارید.'}, status=400)
+        elif password:
+            return Response({'error': 'نام کاربری مربی را وارد کنید.'}, status=400)
 
         team = Team.objects.create(
             name=club_name,
@@ -775,7 +771,7 @@ class TeamViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED
         )
 
-    @action(detail=True, methods=['put'], permission_classes=[IsAdminOrDebug])
+    @action(detail=True, methods=['put'], permission_classes=[IsLeagueAdmin])
     def assign_coach(self, request, pk=None):
         team = self.get_object()
         manager_id = request.data.get('manager_id')
@@ -799,7 +795,7 @@ class TeamViewSet(viewsets.ModelViewSet):
         except User.DoesNotExist:
             return Response({'error': 'User not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=True, methods=['post'], permission_classes=[IsLeagueAdmin])
     def toggle_active(self, request, pk=None):
         team = self.get_object()
         team.is_active = not team.is_active
@@ -937,14 +933,14 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'player': PlayerSerializer(player).data
         })
 
-    @action(detail=False, methods=['get'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['get'], permission_classes=[IsLeagueAdmin])
     def pes_skills_overview(self, request):
         from .level_engine import admin_get_pes_skills_overview
         team_id = request.query_params.get('team_id')
         data = admin_get_pes_skills_overview(team_id=int(team_id) if team_id else None)
         return Response(data)
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def mark_pes_skill_applied(self, request):
         from .level_engine import admin_mark_pes_skill_applied
         player_id = request.data.get('player_id')
@@ -960,7 +956,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
 
         return Response({'success': True, 'message': message})
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def update_player_ovr(self, request):
         from .level_engine import admin_update_player_ovr
         player_id = request.data.get('player_id')
@@ -980,7 +976,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
 
         return Response({'success': True, 'message': message, 'overall': new_ovr})
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def mark_pes_ovr_applied(self, request):
         from .level_engine import admin_mark_pes_ovr_applied
         player_id = request.data.get('player_id')
@@ -995,7 +991,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
 
         return Response({'success': True, 'message': message})
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=True, methods=['post'], permission_classes=[IsLeagueAdmin])
     def reset_boosts(self, request, pk=None):
         from .level_engine import admin_reset_player_boosts
         reset_mode = request.data.get('reset_mode', 'ALL')
@@ -1009,7 +1005,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'refund_amount': refund_amount
         })
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def reset_team_boosts(self, request):
         from .level_engine import admin_reset_team_boosts
         team_id = request.data.get('team_id')
@@ -1059,7 +1055,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'player': PlayerSerializer(player).data
         })
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def manual_transfer(self, request):
         """
         Transfers a player directly between teams or releases to Free Agent.
@@ -1159,7 +1155,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'new_team': TeamSerializer(target_team).data if target_team else None,
         })
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=True, methods=['post'], permission_classes=[IsLeagueAdmin])
     def upload_photo(self, request, pk=None):
         """
         Uploads and saves a custom player image.
@@ -1214,7 +1210,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'player': PlayerSerializer(player).data
         })
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=True, methods=['post'], permission_classes=[IsLeagueAdmin])
     def reset_photo(self, request, pk=None):
         """
         Resets custom photo to default.
@@ -1236,7 +1232,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'player': PlayerSerializer(player).data
         })
 
-    @action(detail=True, methods=['patch', 'put', 'post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=True, methods=['patch', 'put', 'post'], permission_classes=[IsLeagueAdmin])
     def full_update(self, request, pk=None):
         """
         Comprehensive editing of all player attributes by Admin.
@@ -1359,7 +1355,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'player': PlayerSerializer(player).data
         })
 
-    @action(detail=False, methods=['get'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['get'], permission_classes=[IsLeagueAdmin])
     def duplicates(self, request):
         """
         Scans all players and returns duplicate/same-name groups with comparison details.
@@ -1432,7 +1428,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'groups': duplicate_clusters
         })
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def merge_duplicates(self, request):
         """
         Merge a duplicate player record into a primary player record.
@@ -1482,7 +1478,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
             'primary_player': PlayerSerializer(primary_player).data
         })
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def delete_duplicate(self, request):
         """
         Safely delete a duplicate player record.
@@ -1510,7 +1506,7 @@ class PlayerViewSet(viewsets.ModelViewSet):
 
         return Response({'status': f'بازیکن «{p_name}» (ID: {player_id}) با موفقیت حذف شد.'})
 
-    @action(detail=False, methods=['post'], permission_classes=[IsAdminOrDebug])
+    @action(detail=False, methods=['post'], permission_classes=[IsLeagueAdmin])
     def initialize_base_teams(self, request):
         """
         Initialize base_team for all players who do not have it set yet.
@@ -1644,7 +1640,7 @@ class AdminPESTransfersOverviewView(views.APIView):
     Returns an overview of all clubs with their pending transfer counts,
     total players, and departed count for quick PES editing status.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def get(self, request):
         from django.db.models import Count
@@ -1755,7 +1751,7 @@ class AdminPESTransferClubDetailView(views.APIView):
     Returns full squad of a club with complete player attributes,
     origin base team in PES, career trajectory breadcrumb, and list of departures.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def get(self, request, team_id):
         try:
@@ -1856,7 +1852,7 @@ class AdminPESTransferToggleView(views.APIView):
     Toggles or sets the pes_transfer_applied state for a specific player,
     or batch-marks all players in a club as applied in PES.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def post(self, request):
         player_id = request.data.get('player_id')
@@ -1912,7 +1908,7 @@ class AdminPESTransferSyncStatusView(views.APIView):
     Synchronizes and repairs PES transfer status, missing TransferHistory records,
     orphaned player pointers, and unapplied status for all pending transfers.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def post(self, request):
         from teams.management.commands.sync_pes_transfer_status import run_sync_pes_transfers
@@ -2039,7 +2035,7 @@ class AdminDisciplinaryOverviewView(views.APIView):
     Returns summary statistics, catalog of standard violations,
     active tournaments and clubs for the admin disciplinary dashboard.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def get(self, request):
         from matches.models import Tournament
@@ -2095,7 +2091,7 @@ class AdminDisciplinaryRecordsView(views.APIView):
     Returns a filtered list of club penalties.
     Supports filters: team_id, status (ACTIVE, REVOKED, EXPIRED, ALL), violation_type, search.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def get(self, request):
         qs = ClubPenalty.objects.select_related('team', 'issued_by', 'revoked_by', 'tournament').all()
@@ -2130,7 +2126,7 @@ class AdminDisciplinaryIssueView(views.APIView):
     Applies financial deductions (budget/gems), points deduction on standings,
     and sets a transfer ban period (custom days or exact target date).
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def post(self, request):
         data = request.data
@@ -2334,7 +2330,7 @@ class AdminDisciplinaryRevokeView(views.APIView):
     Revokes / pardons an active penalty, automatically refunding any deducted
     fines (USD/gems), restoring deducted points, and lifting the transfer ban.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def post(self, request, penalty_id):
         try:
@@ -2440,7 +2436,7 @@ class AdminDisciplinaryUpdateView(views.APIView):
     Calculates deltas for USD fines, gems fines, tournament points,
     and recalculates transfer bans, adjusting club and league stats in real time.
     """
-    permission_classes = [IsAdminOrDebug]
+    permission_classes = [IsLeagueAdmin]
 
     def post(self, request, penalty_id):
         try:

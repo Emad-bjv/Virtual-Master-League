@@ -57,22 +57,6 @@ export function AuthProvider({ children }) {
     return userData;
   };
 
-  const quickLogin = async (role) => {
-    const res = await authApi.quickLogin(role);
-    const { access, refresh, user: userData } = res.data;
-    localStorage.setItem('vml_token', access);
-    localStorage.setItem('access_token', access);
-    if (refresh) {
-      localStorage.setItem('vml_refresh_token', refresh);
-    }
-    if (userData) {
-      localStorage.setItem('vml_user', JSON.stringify(userData));
-    }
-    setToken(access);
-    setUser(userData);
-    return userData;
-  };
-
   const updateProfile = async (data) => {
     const res = await authApi.updateProfile(data);
     setUser(res.data);
@@ -102,7 +86,6 @@ export function AuthProvider({ children }) {
         loading,
         login,
         passwordLogin,
-        quickLogin,
         logout,
         updateProfile,
         refreshProfile,
