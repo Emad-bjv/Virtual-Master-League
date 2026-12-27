@@ -18,6 +18,8 @@ The [fixture engine](backend/matches/fixture_engine.py) shuffles active teams an
 
 The calendar also reserves time for [cup fixtures](backend/matches/cup_engine.py). With daily rounds and a cup break every six rounds, a league starting on September 1 plays round six on September 6, leaves September 7 open for the cup and resumes on September 8.
 
+See the [repository layout](docs/structure.md) for data sources and maintenance tools.
+
 ## Follow a season through the code
 
 | Workflow | Where to look |

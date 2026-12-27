@@ -22,7 +22,7 @@ From `frontend/`, run `npm run build` followed by `npm run check:players`. Each 
 
 Use `python manage.py import_fc26_players --file path/to/roster.md` with a local Markdown table. Each row supplies the player name, age, overall, potential, position, club, contract, value and wage. Run imports against a disposable database first. The optional `--clear` flag deletes existing records.
 
-Running `python update_player_stats_safe.py` previews changes using the bundled statistics. Supply `--source DIRECTORY` to use different statistics and `--apply` only when ready to write. Set `VML_LOGO_DIR` before using the logo optimizer with external source artwork.
+Running `python scripts/rosters/update_player_stats_safe.py` previews changes using the bundled statistics. Supply `--source DIRECTORY` to use different statistics and `--apply` only when ready to write. Set `VML_LOGO_DIR` before using the logo optimizer with external source artwork.
 
 ## League and market regression checks
 

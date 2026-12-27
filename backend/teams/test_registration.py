@@ -59,10 +59,10 @@ class RegistrationTests(APITestCase):
         self.assertIsNone(Team.objects.get().manager)
 
     def test_seed_does_not_reset_existing_passwords(self):
-        from setup_official_coaches import assign_official_coaches
+        from scripts.seed.setup_official_coaches import assign_official_coaches
 
         team = Team.objects.create(name='North')
-        with patch('setup_official_coaches.OFFICIAL_COACHES',
+        with patch('scripts.seed.setup_official_coaches.OFFICIAL_COACHES',
                    [{'team_keywords': ['North'], 'username': 'coach'}]):
             assign_official_coaches()
             team.refresh_from_db()
