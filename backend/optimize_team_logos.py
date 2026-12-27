@@ -48,8 +48,11 @@ TEAM_SLUG_MAP = {
 }
 
 def process_logos():
-    src_dir = r"E:\Codes\Virtual Master League\Team Logos"
-    dest_dir = r"E:\Codes\Virtual Master League\frontend\public\logos"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src_dir = os.environ.get('VML_LOGO_DIR', os.path.join(root, 'Team Logos'))
+    dest_dir = os.path.join(root, 'frontend', 'public', 'logos')
+    if not os.path.isdir(src_dir):
+        raise SystemExit('Set VML_LOGO_DIR to a directory containing the source logos.')
     os.makedirs(dest_dir, exist_ok=True)
 
     print(f"Processing and resizing 16 team logos to {dest_dir}...")

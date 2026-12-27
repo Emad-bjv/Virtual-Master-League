@@ -255,10 +255,9 @@ def weighted_sample_pack_cards(pack: Pack, unclaimed_list: list, team: Team = No
 def open_pack(team_id: int, pack_id: int, payment_method: str = 'GEMS') -> dict:
     """
     Opens a pack for a team:
-    - Verifies team squad capacity
     - Checks wallet balance and deducts cost atomically
     - Samples 3 weighted unique cards using smart guarantee and admin weights
-    - Creates PackOpeningSession with 5-minute expiry
+    - Keeps the three choices until the team picks a card
     - Emits real-time notification
     """
     if payment_method not in ['GEMS', 'DIRECT']:
@@ -269,30 +268,6 @@ def open_pack(team_id: int, pack_id: int, payment_method: str = 'GEMS') -> dict:
             team = Team.objects.select_for_update().get(id=team_id)
         except Team.DoesNotExist:
             return {'success': False, 'error': 'تیم یافت نشد.'}
-
-        try:
-            pack = Pack.objects.select_for_update().get(id=pack_id, is_active=True)
-        except Pack.DoesNotExist:
-            return {'success': False, 'error': 'پک انتخاب‌شده فعال یا موجود نیست.'}
-
-        # Time window check
-        if not pack.is_time_valid:
-            return {'success': False, 'error': 'مهلت باز کردن این پک به پایان رسیده یا هنوز فعال نشده است.'}
-
-        # Payment method validation
-        if pack.purchase_method != 'BOTH' and pack.purchase_method != payment_method:
-            return {'success': False, 'error': 'این پک با روش پرداخت انتخابی شما سازگار نیست.'}
-
-        # Squad capacity restriction removed for packs per user request
-
-        # Pool availability check (must have at least 3 unclaimed players)
-        unclaimed_qs = pack.players.filter(is_claimed=False).select_for_update()
-        unclaimed_list = list(unclaimed_qs)
-        if len(unclaimed_list) < 3:
-            return {
-                'success': False,
-                'error': 'موجودی بازیکنان این پک تمام شده است (کمتر از ۳ بازیکن موجود است).'
-            }
 
         def serialize_card(card: PackPlayer, g_card=None):
             if not card:
@@ -323,7 +298,8 @@ def open_pack(team_id: int, pack_id: int, payment_method: str = 'GEMS') -> dict:
 
         if active_session:
             # If the session belongs to the SAME pack, resume seamlessly
-            if active_session.pack_id == pack.id:
+            if active_session.pack_id == pack_id:
+                pack = active_session.pack
                 loyalty_info = get_team_pack_loyalty_status(team, pack)
                 return {
                     'success': True,
@@ -347,7 +323,7 @@ def open_pack(team_id: int, pack_id: int, payment_method: str = 'GEMS') -> dict:
                     'guaranteed_card_id': active_session.guaranteed_card.id if active_session.guaranteed_card else None,
                     'is_hard_pity_applied': (active_session.guaranteed_card is not None),
                     'is_top_tier_depleted': loyalty_info.get('is_top_tier_depleted', False),
-                    'expires_at': active_session.expires_at.isoformat() if active_session.expires_at else None,
+                    'expires_at': None,
                     'remaining_balance': team.gems if active_session.payment_method == 'GEMS' else float(team.budget)
                 }
             else:
@@ -360,6 +336,28 @@ def open_pack(team_id: int, pack_id: int, payment_method: str = 'GEMS') -> dict:
                     'pending_pack_name': active_session.pack.name,
                     'error': f'شما یک پک بازشده تکمیل‌نشده در «{active_session.pack.name}» دارید. لطفاً ابتدا انتخاب بازیکن آن را نهایی کنید.'
                 }
+
+        try:
+            pack = Pack.objects.select_for_update().get(id=pack_id, is_active=True)
+        except Pack.DoesNotExist:
+            return {'success': False, 'error': 'پک انتخاب‌شده فعال یا موجود نیست.'}
+
+        # Time window check
+        if not pack.is_time_valid:
+            return {'success': False, 'error': 'مهلت باز کردن این پک به پایان رسیده یا هنوز فعال نشده است.'}
+
+        # Payment method validation
+        if pack.purchase_method != 'BOTH' and pack.purchase_method != payment_method:
+            return {'success': False, 'error': 'این پک با روش پرداخت انتخابی شما سازگار نیست.'}
+
+        # Pool availability check (must have at least 3 unclaimed players)
+        unclaimed_qs = pack.players.filter(is_claimed=False).select_for_update()
+        unclaimed_list = list(unclaimed_qs)
+        if len(unclaimed_list) < 3:
+            return {
+                'success': False,
+                'error': 'موجودی بازیکنان این پک تمام شده است (کمتر از ۳ بازیکن موجود است).'
+            }
 
         # Wallet deduction
         if payment_method == 'GEMS':
@@ -426,7 +424,7 @@ def open_pack(team_id: int, pack_id: int, payment_method: str = 'GEMS') -> dict:
             'guaranteed_card_id': guaranteed_card.id if guaranteed_card else None,
             'is_hard_pity_applied': (guaranteed_card is not None),
             'is_top_tier_depleted': loyalty_info.get('is_top_tier_depleted', False),
-            'expires_at': session.expires_at.isoformat(),
+            'expires_at': None,
             'remaining_balance': team.gems if payment_method == 'GEMS' else float(team.budget)
         }
 
@@ -451,9 +449,8 @@ def pick_card(session_id: int, pack_player_id: int, team_id: int) -> dict:
         if session.status == 'COMPLETED':
             return {'success': False, 'error': 'این سشن قبلاً تکمیل شده است.'}
 
-        if session.status == 'EXPIRED' or session.is_expired:
-            expire_session(session)
-            return {'success': False, 'error': 'مهلت ۵ دقیقه‌ای انتخاب کارت منقضی شده و هزینه به حسابتان برگشت داده شد.'}
+        if session.is_expired:
+            return {'success': False, 'error': 'این پک قبلاً منقضی شده است.'}
 
         valid_card_ids = [session.card_1_id, session.card_2_id, session.card_3_id]
         if pack_player_id not in valid_card_ids:
@@ -468,8 +465,6 @@ def pick_card(session_id: int, pack_player_id: int, team_id: int) -> dict:
             return {'success': False, 'error': 'این کارت قبلاً توسط کاربر دیگری دریافت شده است.'}
 
         team = session.team
-
-        # Squad capacity restriction removed for packs per user request
 
         # Find next available shirt number (1-99)
         existing_numbers = set(team.players.values_list('shirt_number', flat=True))

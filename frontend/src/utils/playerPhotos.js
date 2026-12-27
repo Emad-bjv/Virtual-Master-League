@@ -18,11 +18,7 @@ export function formatMediaUrl(url) {
   if (trimmed.startsWith('/media/') || trimmed.startsWith('media/')) {
     const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
     const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-    const serverOrigin = apiBase
-      ? apiBase.replace(/\/api\/?$/, '')
-      : (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1'
-          ? window.location.origin
-          : 'http://37.32.36.252');
+    const serverOrigin = apiBase.replace(/\/api\/?$/, '');
     return `${serverOrigin}${cleanPath}`;
   }
   return trimmed;

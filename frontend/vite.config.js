@@ -1,24 +1,25 @@
 import { defineConfig } from 'vite';
+import playerAssets from './player-assets.js';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-// https://vite.dev/config/
+const backend = process.env.VML_DEV_ORIGIN || 'http://127.0.0.1:8000';
 export default defineConfig({
   server: {
     host: true,
     port: 3000,
     proxy: {
       '/api': {
-        target: 'http://37.32.36.252',
+        target: backend,
         changeOrigin: true,
       },
       '/ws': {
-        target: 'ws://37.32.36.252',
+        target: backend.replace(/^http/, 'ws'),
         ws: true,
         changeOrigin: true,
       },
       '/media': {
-        target: 'http://37.32.36.252',
+        target: backend,
         changeOrigin: true,
       },
     },
@@ -27,6 +28,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    playerAssets(),
     react(),
     tailwindcss(),
   ],

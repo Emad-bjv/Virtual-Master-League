@@ -61,3 +61,5 @@ New folder (2)/
 
 # Local AI development tooling
 .gemini/
+/backend/staticfiles/
+/backend/media/receipts/

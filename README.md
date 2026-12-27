@@ -28,6 +28,17 @@ The calendar also reserves time for [cup fixtures](backend/matches/cup_engine.py
 | Review the table | [League standings in React](frontend/src/components/team/LeagueStandingsTable.jsx) |
 | Track club finances | [Economy services](backend/economy/services.py) |
 
+## What happens if a manager leaves a pack open?
+
+The [pack service](backend/gacha/services.py) checks for an unfinished choice before charging the team. Returning to the same pack restores the original three cards. A manager must finish that choice before opening a different pack. There is no automatic refund or new draw after five minutes.
+
+## Project guides
+
+- [Web and Android setup](frontend/README.md) and [test instructions](docs/testing.md)
+- [Dual-currency economy](docs/economy.md), [club facilities](docs/facilities.md) and [transfers](docs/transfers.md) — design notes in Persian
+- [Double-elimination proposal](docs/double-elimination.md) and [legend positions](docs/legend-positions.md) — reference material in Persian
+- [Sign-in screen](docs/images/login.png)
+
 ## Create accounts
 
 From `backend/`, run `python manage.py createsuperuser` after migrations. Sign in with that account to register a club. Enter a password for a new coach or leave it blank to link an existing, unassigned coach. The server checks account permissions even in debug mode.
@@ -39,7 +50,7 @@ The optional roster setup creates coaches with password login disabled. Use `pyt
 From `backend/`, use an isolated Python environment with [backend dependencies](backend/requirements.txt) installed. Use [the example configuration](backend/.env.example) with local development values. The [Django test configuration](backend/config/settings.py) selects SQLite for the test command. Live messaging uses Redis.
 
 ```sh
-python manage.py test teams.test_registration
+python manage.py test teams.test_registration matches.test_schedule economy.test_soft_cap
 python manage.py test matches.tests.CupEngineTestCase
 python manage.py test integration_tests.test_full_match_cycle
 ```

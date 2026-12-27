@@ -8,7 +8,7 @@ from teams.models import Player
 from audit.utils import log_admin_action
 from .models import Pack, PackPlayer, PackOpeningSession
 from .serializers import PackSerializer, PackPlayerSerializer, PackOpeningSessionSerializer
-from .services import open_pack, pick_card, expire_all_stale_sessions
+from .services import open_pack, pick_card
 
 
 class PackListView(generics.ListAPIView):
@@ -39,17 +39,12 @@ class PackListView(generics.ListAPIView):
         return context
 
     def get_queryset(self):
-        # Trigger background expiry of stale sessions when viewing packs
-        try:
-            expire_all_stale_sessions()
-        except Exception:
-            pass
         return Pack.objects.filter(is_active=True).order_by('sort_order', '-id')
 
 
 class OpenPackView(views.APIView):
     """
-    Phase 1: Opens a pack, selects 3 random cards, and reserves them for 5 minutes.
+    Open a pack or resume the existing three-card choice without another charge.
     """
     throttle_scope = 'gacha'
     permission_classes = [permissions.IsAuthenticated]

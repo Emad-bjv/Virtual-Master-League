@@ -2,7 +2,7 @@ import os
 import re
 import json
 from decimal import Decimal
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from teams.models import Team, Player, ClubFacilities
 
 LOGO_MAP = {
@@ -48,7 +48,7 @@ class Command(BaseCommand):
         parser.add_argument(
             '--file',
             type=str,
-            default=r'c:\Users\USER\Downloads\اطلاعات کامل بازیکنان - FC 26.md',
+            required=True,
             help='Path to FC 26 markdown file'
         )
         parser.add_argument(
@@ -112,8 +112,7 @@ class Command(BaseCommand):
         json_output = options['json_output']
 
         if not os.path.exists(file_path):
-            self.stderr.write(self.style.ERROR(f"File not found: {file_path}"))
-            return
+            raise CommandError(f"File not found: {file_path}")
 
         with open(file_path, 'r', encoding='utf-8') as f:
             lines = f.readlines()
@@ -121,12 +120,6 @@ class Command(BaseCommand):
         table_lines = [l.strip() for l in lines if l.strip().startswith('|') and not l.strip().startswith('| :') and not 'نام' in l]
 
         self.stdout.write(f"Found {len(table_lines)} player entries in markdown table.")
-
-        if clear:
-            team_names = list(LOGO_MAP.keys())
-            deleted_players, _ = Player.objects.filter(team__name__in=team_names).delete()
-            deleted_teams, _ = Team.objects.filter(name__in=team_names).delete()
-            self.stdout.write(self.style.SUCCESS(f"Cleared {deleted_teams} teams and {deleted_players} players."))
 
         parsed_teams = {}
         parsed_players = []
@@ -170,6 +163,15 @@ class Command(BaseCommand):
             parsed_teams[club_name].append(player_data)
             parsed_players.append((club_name, player_data))
 
+        if not parsed_players:
+            raise CommandError("No valid player rows found.")
+
+        if clear:
+            team_names = list(LOGO_MAP.keys())
+            deleted_players, _ = Player.objects.filter(team__name__in=team_names).delete()
+            deleted_teams, _ = Team.objects.filter(name__in=team_names).delete()
+            self.stdout.write(self.style.SUCCESS(f"Cleared {deleted_teams} teams and {deleted_players} players."))
+
         # DB Import
         created_team_count = 0
         created_player_count = 0
@@ -181,7 +183,7 @@ class Command(BaseCommand):
             team, created = Team.objects.get_or_create(
                 name=team_name,
                 defaults={
-                    'logo': f"Team Logos/{logo_file}" if logo_file else "",
+                    'logo': logo_file,
                     'budget': Decimal('500000000.00'),
                     'wage_cap': Decimal('5000000.00')
                 }

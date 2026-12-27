@@ -1,3 +1,4 @@
+from secrets import token_urlsafe
 from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -105,7 +106,7 @@ class AdminRBACTests(TestCase):
         # Create new admin
         create_res = self.client.post('/api/users/admins/', {
             'username': 'new_transfer_guy',
-            'password': 'password123',
+            'password': token_urlsafe(),
             'full_name': 'مدیر ترنسفر جدید',
             'admin_role': 'transfer_manager',
             'title': 'مسئول بازار نقل‌وانتقالات',

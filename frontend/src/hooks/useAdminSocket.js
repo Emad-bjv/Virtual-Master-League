@@ -9,7 +9,7 @@ export function useAdminSocket(token) {
     if (!token) return;
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = import.meta.env.VITE_WS_BASE_URL || `${protocol}//127.0.0.1:9000/ws`;
+    const wsUrl = import.meta.env.VITE_WS_BASE_URL || `${protocol}//${window.location.host}/ws`;
     
     const connect = () => {
       socketRef.current = new WebSocket(`${wsUrl}/admin/?token=${token}`);

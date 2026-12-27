@@ -8,6 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
+    "check:players": "node check-player-assets.js",
     "cap:sync": "vite build && cap sync android",
     "cap:open": "cap open android"
   },

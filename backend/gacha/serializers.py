@@ -207,6 +207,12 @@ class PackSerializer(serializers.ModelSerializer):
 
 
 class PackOpeningSessionSerializer(serializers.ModelSerializer):
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.status == 'PENDING':
+            data['expires_at'] = None
+        return data
+
     team_name = serializers.CharField(source='team.name', read_only=True)
     pack_name = serializers.CharField(source='pack.name', read_only=True)
     pack_tier = serializers.CharField(source='pack.tier', read_only=True)

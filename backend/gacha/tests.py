@@ -85,25 +85,29 @@ class PackSystemTestCase(TestCase):
         self.assertFalse(res['success'])
         self.assertIn('تمام شده', res['error'])
 
-    def test_session_expiry_and_refund(self):
+    def test_pending_pick_survives_legacy_deadline(self):
         open_res = open_pack(self.team.id, self.pack.id, payment_method='GEMS')
         self.assertTrue(open_res['success'])
         session_id = open_res['session_id']
 
         session = PackOpeningSession.objects.get(id=session_id)
-        # Fast-forward expiry
+        # Simulate a legacy deadline and a closed sale window.
         session.expires_at = timezone.now() - timedelta(minutes=1)
         session.save()
 
-        pick_res = pick_card(session_id=session_id, pack_player_id=open_res['cards'][0]['id'], team_id=self.team.id)
-        self.assertFalse(pick_res['success'])
-        self.assertIn('منقضی', pick_res['error'])
-
-        # Verify refund occurred
+        self.pack.is_active = False
+        self.pack.save(update_fields=['is_active'])
+        resumed = open_pack(self.team.pk, self.pack.pk)
+        self.assertTrue(resumed['is_resumed_session'])
+        self.assertEqual(resumed['session_id'], session_id)
+        self.assertEqual(resumed['cards'], open_res['cards'])
+        self.assertIsNone(resumed['expires_at'])
+        result = pick_card(session_id, open_res['cards'][0]['id'], self.team.pk)
+        self.assertTrue(result['success'], result)
         self.team.refresh_from_db()
-        self.assertEqual(self.team.gems, 500)
+        self.assertEqual(self.team.gems, 500 - self.pack.cost_gems)
         session.refresh_from_db()
-        self.assertEqual(session.status, 'EXPIRED')
+        self.assertEqual(session.status, 'COMPLETED')
 
     def test_admin_return_claimed_player_to_pack(self):
         from rest_framework.test import APIClient
@@ -159,13 +163,15 @@ class PackSystemTestCase(TestCase):
         self.assertEqual(odds['guarantee_min_ovr'], 90)
 
         # In multiple openings with guarantee_min_ovr=90, every opening must contain at least 1 card with OVR >= 90
+        from django.db import transaction
         for _ in range(10):
+            checkpoint = transaction.savepoint()
             res = open_pack(self.team.id, self.pack.id, payment_method='GEMS')
             self.assertTrue(res['success'])
             card_ovrs = [c['overall'] for c in res['cards']]
             self.assertTrue(any(ovr >= 90 for ovr in card_ovrs), f"Expected at least one card >= 90 in {card_ovrs}")
-            # Expire session so gems are refunded and cards remain available for next test iteration
-            expire_session(res['session_id'])
+            # Each independent draw starts with the same pool and balance.
+            transaction.savepoint_rollback(checkpoint)
 
     def test_early_bird_anti_snipe_boost(self):
         # Setup 95 overall player
@@ -354,7 +360,7 @@ class PackSystemTestCase(TestCase):
         self.assertFalse(liv_pack_data_param['loyalty_status']['is_hard_guaranteed'])
         self.assertEqual(liv_pack_data_param['loyalty_status']['consecutive_opens'], 0)
 
-    def test_expired_session_does_not_count_as_purchase_or_boost(self):
+    def test_pending_session_does_not_count_as_purchase_or_boost(self):
         from gacha.services import get_team_pack_loyalty_status, expire_session
         from datetime import timedelta
         from django.utils import timezone
@@ -368,21 +374,16 @@ class PackSystemTestCase(TestCase):
         self.team.refresh_from_db()
         self.assertEqual(self.team.gems, initial_gems - self.pack.cost_gems)
 
-        # Simulate 5-minute expiry
+        # A timestamp from an older release must not trigger a refund.
         session = PackOpeningSession.objects.get(id=session_id)
         session.expires_at = timezone.now() - timedelta(seconds=1)
         session.save(update_fields=['expires_at'])
 
-        # Expire session (refund occurs)
-        self.assertTrue(expire_session(session))
-
+        self.assertFalse(expire_session(session))
         self.team.refresh_from_db()
-        # Verify 100% refund
-        self.assertEqual(self.team.gems, initial_gems)
-
-        # Verify session is EXPIRED, not COMPLETED
+        self.assertEqual(self.team.gems, initial_gems - self.pack.cost_gems)
         session.refresh_from_db()
-        self.assertEqual(session.status, 'EXPIRED')
+        self.assertEqual(session.status, 'PENDING')
         self.assertIsNone(session.picked_card)
 
         # CRITICAL TEST: Loyalty status must show 0 consecutive opens, NO boost, NO guarantee!
@@ -404,7 +405,7 @@ class PackSystemTestCase(TestCase):
         self.team.refresh_from_db()
         self.assertEqual(self.team.gems, initial_gems - self.pack.cost_gems)
 
-        # Call open_pack second time while session 1 is still active (within 5 min)
+        # Call open_pack second time while session 1 is still active
         res2 = open_pack(self.team.id, self.pack.id, payment_method='GEMS')
         self.assertTrue(res2['success'])
         self.assertTrue(res2.get('is_resumed_session'))

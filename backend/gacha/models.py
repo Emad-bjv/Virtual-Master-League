@@ -505,8 +505,5 @@ class PackOpeningSession(models.Model):
 
     @property
     def is_expired(self) -> bool:
-        if self.status == 'EXPIRED':
-            return True
-        if self.status == 'PENDING' and timezone.now() > self.expires_at:
-            return True
-        return False
+        # Legacy records have a timestamp, but pending choices remain valid.
+        return self.status == 'EXPIRED'

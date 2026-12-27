@@ -190,10 +190,14 @@ def update_production_stats(files_list, dry_run=False):
     print("\n✅ Production Safe Update Completed Successfully!")
 
 if __name__ == '__main__':
-    files = [
-        r'c:\Users\USER\Downloads\ABDM\player_statistics.md',
-        r'c:\Users\USER\Downloads\ABDM\player_statistics_v2.md',
-        r'c:\Users\USER\Downloads\ABDM\player_statistics_v3.md',
-        r'c:\Users\USER\Downloads\ABDM\player_statistics_v4.md'
-    ]
-    update_production_stats(files, dry_run=False)
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Preview or apply roster updates.")
+    parser.add_argument("--source", type=Path, default=Path(__file__).parent / "ABDM_files")
+    parser.add_argument("--apply", action="store_true", help="Write the changes to the database")
+    args = parser.parse_args()
+    files = sorted(args.source.glob("player_statistics*.md"))
+    if not files:
+        parser.error("No player statistics found in the source directory")
+    update_production_stats([str(path) for path in files], dry_run=not args.apply)
