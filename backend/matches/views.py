@@ -973,8 +973,7 @@ class AdminMatchUpdateView(APIView):
         if match.is_knockout and match.status == 'FINISHED':
             try:
                 if match.tournament and match.tournament.tournament_type == 'BATTLE_ROYALE':
-                    from .battle_royale_engine import advance_battle_royale_winner
-                    advance_result = advance_battle_royale_winner(match)
+                    advance_result = getattr(match, 'advance_result', None)
                 else:
                     from .cup_engine import advance_winner
                     advance_result = advance_winner(match)
@@ -1405,8 +1404,7 @@ class AdminMatchControlRoomView(APIView):
             if match.is_knockout:
                 try:
                     if match.tournament and match.tournament.tournament_type == 'BATTLE_ROYALE':
-                        from .battle_royale_engine import advance_battle_royale_winner
-                        advance_result = advance_battle_royale_winner(match)
+                        advance_result = getattr(match, 'advance_result', None)
                     else:
                         from .cup_engine import advance_winner
                         advance_result = advance_winner(match)
@@ -2359,7 +2357,7 @@ class AdminLeagueConfigureView(APIView):
     permission_classes = [permissions.IsAuthenticated, permissions.IsAdminUser]
 
     def get(self, request):
-        tourneys = Tournament.objects.filter(tournament_type='LEAGUE').order_by('-created_at')
+        tourneys = Tournament.objects.filter(tournament_type='LEAGUE', season__is_active=True).order_by('-created_at')
         t = tourneys.first()
         if not t:
             return Response({'active': False, 'exists': False, 'tournaments': []}, status=status.HTTP_200_OK)
@@ -2378,13 +2376,20 @@ class AdminLeagueConfigureView(APIView):
             } for item in tourneys]
         }, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def post(self, request):
         from .fixture_engine import generate_league_fixtures, DEFAULT_START_DATE
         import datetime
 
         league_name = request.data.get('name', 'مستر لیگ مجازی')
         start_date_str = request.data.get('start_date')
-        days_between_rounds = int(request.data.get('days_between_rounds', 1))
+        try:
+            days_between_rounds = int(request.data.get('days_between_rounds', 1))
+            interval_gameweeks = int(request.data.get('interval_gameweeks', 6))
+            if days_between_rounds < 1 or interval_gameweeks < 1:
+                raise ValueError
+        except (ValueError, TypeError, OverflowError):
+            return Response({'error': 'فاصلهٔ هفته‌ها باید عدد صحیح مثبت باشد.'}, status=400)
         is_double_round_robin = request.data.get('is_double_round_robin', True)
         clear_existing = request.data.get('clear_existing', True)
         team_ids = request.data.get('team_ids')
@@ -2394,38 +2399,54 @@ class AdminLeagueConfigureView(APIView):
             try:
                 start_date = datetime.datetime.strptime(str(start_date_str).strip(), '%Y-%m-%d').date()
             except ValueError:
-                start_date = DEFAULT_START_DATE
+                return Response({"error": "تاریخ شروع معتبر نیست."}, status=400)
         else:
             start_date = DEFAULT_START_DATE
 
         time_slots = parse_time_slots(request.data.get('time_slots'))
 
-        season, _ = Season.objects.get_or_create(
+        raw_slots = request.data.get('time_slots')
+        if raw_slots and (not isinstance(raw_slots, list) or len(time_slots or []) != len(raw_slots)
+                          or any(isinstance(slot, str) and slot.count(':') != 1 for slot in raw_slots)):
+            return Response({'error': 'ساعت شروع مسابقه معتبر نیست.'}, status=400)
+        if any(not (0 <= h < 24 and 0 <= m < 60) for h, m in time_slots or []):
+            return Response({'error': 'ساعت شروع مسابقه معتبر نیست.'}, status=400)
+        teams = Team.objects.filter(is_active=True).order_by('id')
+        if team_ids is not None:
+            if not isinstance(team_ids, list):
+                return Response({'error': 'فهرست تیم‌ها معتبر نیست.'}, status=400)
+            try:
+                teams = teams.filter(pk__in=[int(pk) for pk in team_ids])
+            except (TypeError, ValueError, OverflowError):
+                return Response({'error': 'شناسهٔ تیم معتبر نیست.'}, status=400)
+        teams = list(teams)
+        if len(teams) < 2 or (team_ids is not None and len(teams) != len(team_ids)):
+            return Response({'error': 'حداقل دو تیم فعال و متفاوت انتخاب کنید.'}, status=400)
+
+        if not isinstance(clear_existing, bool) or not isinstance(is_double_round_robin, bool):
+            return Response({'error': 'گزینه‌های برنامه‌ریزی باید فعال یا غیرفعال باشند.'}, status=400)
+        try:
+            rounds = (len(teams) - 1 + len(teams) % 2) * (2 if is_double_round_robin else 1)
+            max_offset = (rounds - 1) * days_between_rounds
+            if days_between_rounds == 1:
+                max_offset += (rounds - 1) // interval_gameweeks
+            if max_offset > (datetime.date.max - start_date).days:
+                raise ValueError
+        except (OverflowError, ValueError):
+            return Response({'error': 'تاریخ پایان مسابقات خارج از بازهٔ مجاز است.'}, status=400)
+        if not isinstance(league_name, str) or not league_name.strip() or len(league_name) > 100:
+            return Response({'error': 'نام لیگ معتبر نیست.'}, status=400)
+        season, _ = Season.objects.select_for_update().get_or_create(
             is_active=True,
             defaults={'name': 'فصل ۱۴۰۵', 'started_at': timezone.now()}
         )
-
         tournament, _ = Tournament.objects.get_or_create(
-            name=league_name,
-            tournament_type='LEAGUE',
-            defaults={'season': season, 'is_active': True}
+            name=league_name, tournament_type='LEAGUE', season=season,
+            defaults={'is_active': True}
         )
-
-        if clear_existing:
-            Match.objects.filter(tournament=tournament).delete()
-            Match.objects.filter(is_knockout=False).delete()
-            LeagueStanding.objects.filter(tournament=tournament).delete()
-
-        if team_ids and isinstance(team_ids, list):
-            teams = Team.objects.filter(id__in=team_ids, is_active=True).order_by('id')
-        else:
-            teams = Team.objects.filter(is_active=True).order_by('id')
-
         reserve_cup_days = request.data.get('reserve_cup_days', request.data.get('skip_fridays', True))
         if isinstance(reserve_cup_days, str):
             reserve_cup_days = (reserve_cup_days.lower() in ['true', '1', 'yes'])
-
-        interval_gameweeks = int(request.data.get('interval_gameweeks', 6))
 
         count = generate_league_fixtures(
             tournament=tournament,
@@ -2440,11 +2461,11 @@ class AdminLeagueConfigureView(APIView):
         )
 
         from realtime.events import broadcast_global_event
-        broadcast_global_event('league_schedule_updated', {
+        transaction.on_commit(lambda: broadcast_global_event('league_schedule_updated', {
             'action': 'FIXTURES_GENERATED',
             'tournament_id': tournament.id,
             'matches_count': count
-        })
+        }), robust=True)
 
         return Response({
             'status': 'success',
@@ -2452,7 +2473,7 @@ class AdminLeagueConfigureView(APIView):
             'tournament_id': tournament.id,
             'tournament_name': tournament.name,
             'matches_count': count,
-            'teams_count': teams.count(),
+            'teams_count': len(teams),
             'start_date': str(start_date)
         }, status=status.HTTP_201_CREATED)
 
@@ -2467,16 +2488,22 @@ class AdminLeagueResetView(APIView):
     def post(self, request):
         league_id = request.data.get('league_id')
         with transaction.atomic():
-            m_qs = Match.objects.filter(is_knockout=False)
+            if not str(league_id).isdecimal() or len(str(league_id)) > 18:
+                return Response({'error': 'شناسه لیگ را مشخص کنید.'}, status=400)
+            league = get_object_or_404(
+                Tournament.objects.select_for_update(), pk=league_id,
+                tournament_type='LEAGUE', season__is_active=True,
+            )
+            m_qs = Match.objects.filter(tournament=league)
             deleted_matches_count = m_qs.count()
             m_qs.delete()
-            LeagueStanding.objects.all().delete()
+            LeagueStanding.objects.filter(tournament=league).delete()
 
         from realtime.events import broadcast_global_event
-        broadcast_global_event('league_schedule_updated', {
+        transaction.on_commit(lambda: broadcast_global_event('league_schedule_updated', {
             'action': 'LEAGUE_RESET',
             'deleted_matches_count': deleted_matches_count
-        })
+        }), robust=True)
 
         return Response({
             'status': 'success',
@@ -2828,13 +2855,9 @@ class AdminMatchForfeitView(APIView):
             from .views import update_standings_for_match
             update_standings_for_match(match)
 
-        if match.is_knockout:
-            if match.tournament and match.tournament.tournament_type == 'BATTLE_ROYALE':
-                from .battle_royale_engine import advance_battle_royale_winner
-                advance_battle_royale_winner(match)
-            else:
-                from .cup_engine import advance_winner
-                advance_winner(match)
+        if match.is_knockout and not (match.tournament and match.tournament.tournament_type == 'BATTLE_ROYALE'):
+            from .cup_engine import advance_winner
+            advance_winner(match)
 
         return Response({
             'status': 'success',
@@ -3174,43 +3197,40 @@ class AdminBattleRoyaleAdvanceView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated, permissions.IsAdminUser]
 
+    @transaction.atomic
     def post(self, request, match_id):
-        from .battle_royale_engine import advance_battle_royale_winner
-        match = get_object_or_404(Match, id=match_id)
-
-        home_score = request.data.get('home_score')
-        away_score = request.data.get('away_score')
-        home_penalties = request.data.get('home_penalties')
-        away_penalties = request.data.get('away_penalties')
-
-        if home_score is not None:
-            match.home_score = int(home_score)
-        if away_score is not None:
-            match.away_score = int(away_score)
-        if home_penalties is not None:
-            match.home_penalties = int(home_penalties) if home_penalties != '' else None
-        if away_penalties is not None:
-            match.away_penalties = int(away_penalties) if away_penalties != '' else None
+        match = get_object_or_404(Match.objects.select_for_update(), pk=match_id,
+                                  tournament__tournament_type='BATTLE_ROYALE')
+        if match.standings_processed:
+            return Response({'success': True, 'match_id': match.pk, 'already_processed': True})
+        try:
+            for field in ('home_score', 'away_score', 'home_penalties', 'away_penalties'):
+                if field in request.data:
+                    raw = request.data[field]
+                    if field.endswith('penalties') and raw in ('', None):
+                        setattr(match, field, None)
+                    elif str(raw).isdecimal() and 0 <= int(raw) <= 32767:
+                        setattr(match, field, int(raw))
+                    else:
+                        raise ValueError
+            if not match.home_team_id or not match.away_team_id:
+                raise ValueError
+            if match.home_score == match.away_score and (
+                None in (match.home_penalties, match.away_penalties)
+                or match.home_penalties == match.away_penalties
+            ):
+                raise ValueError
+        except (ValueError, TypeError):
+            return Response({'success': False, 'error': 'نتیجه یا پنالتی نامعتبر است.'}, status=400)
 
         match.status = 'FINISHED'
         match.half_status = 'FINISHED'
         match.save()
-
-        res = advance_battle_royale_winner(match)
-        match.standings_processed = True
-        match.save(update_fields=['standings_processed'])
-
-        try:
-            from realtime.events import broadcast_global_event
-            broadcast_global_event('battle_royale_bracket_updated', {
-                'tournament_id': match.tournament_id,
-                'match_id': match.id,
-                'result': res
-            })
-        except Exception:
-            pass
-
-        return Response(res, status=status.HTTP_200_OK if res.get('success') else status.HTTP_400_BAD_REQUEST)
+        result = getattr(match, 'advance_result', {'success': False, 'error': 'Bracket update failed'})
+        if not result.get('success'):
+            transaction.set_rollback(True)
+            return Response(result, status=400)
+        return Response(result)
 
 
 class AdminBattleRoyaleResetView(APIView):

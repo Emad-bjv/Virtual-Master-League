@@ -1,3 +1,5 @@
+from .services import roster_error, valid_price
+from .models import TransferListing
 from decimal import Decimal
 from django.db import transaction
 from django.db.models import Q
@@ -44,13 +46,12 @@ def create_transfer_offer(sender_team_id, receiver_team_id, target_player_id, da
         offer_type = data.get('offer_type', 'DIRECT_TRANSFER')
         raw_cash = data.get('cash_amount', 0.00)
         try:
-            cash_amount = Decimal(str(raw_cash or 0.00))
-        except Exception:
-            cash_amount = Decimal('0.00')
-            
-        # Ensure cash amount does not exceed max_digits in DB
-        cash_amount = min(Decimal('9999999999.99'), max(Decimal('0.00'), cash_amount))
-        
+            cash_amount = Decimal(str(raw_cash or 0))
+        except (ArithmeticError, ValueError):
+            return {'success': False, 'error': 'مبلغ نامعتبر است.'}
+        if not cash_amount.is_finite() or (cash_amount != 0 and not valid_price(cash_amount)):
+            return {'success': False, 'error': 'مبلغ نامعتبر است.'}
+
         # If sender is buyer, validate buyer's current budget
         if not is_sender_seller and cash_amount > buyer.budget:
             return {
@@ -167,7 +168,12 @@ def accept_transfer_offer(offer_id, user_team_id):
             if offer.status != 'PENDING':
                 return {'success': False, 'error': f'این پیشنهاد دیگر در وضعیت بررسی نیست (وضعیت: {offer.get_status_display()}).'}
                 
-            target_p = offer.target_player
+            teams = {t.pk: t for t in Team.objects.select_for_update().filter(
+                pk__in=[offer.sender_team_id, offer.receiver_team_id]).order_by('pk')}
+            offer.sender_team = teams[offer.sender_team_id]
+            offer.receiver_team = teams[offer.receiver_team_id]
+            target_p = Player.objects.select_for_update().get(pk=offer.target_player_id)
+            offer.target_player = target_p
             seller = target_p.team
             if not seller or seller.id not in [offer.sender_team_id, offer.receiver_team_id]:
                 return {'success': False, 'error': 'تیم مالک بازیکن هدف مشخص نیست.'}
@@ -181,14 +187,16 @@ def accept_transfer_offer(offer_id, user_team_id):
                 ban_date = seller.transfer_ban_until.strftime("%Y/%m/%d %H:%M") if seller.transfer_ban_until else "مدت نامعلوم"
                 return {'success': False, 'error': f'تیم فروشنده ({seller.name}) به دلیل رای کمیته انضباطی تا {ban_date} در محرومیت نقل‌وانتقالاتی است.'}
 
-            # Squad capacity validation for buyer
-            swap_count = offer.swap_players.count() if offer.offer_type == 'SWAP' else 0
-            net_incoming = 1 - swap_count
-            if net_incoming > 0 and (buyer.players.count() + net_incoming) > buyer.max_squad_size:
-                return {
-                    'success': False,
-                    'error': f'تکمیل سقف لیست بازیکنان: تیم خریدار ({buyer.name}) دارای {buyer.players.count()} بازیکن است و نمی‌تواند بازیکن جدید جذب کند (سقف مجاز: {buyer.max_squad_size} بازیکن). ابتدا باید بازیکن مازاد را آزاد یا معاوضه نمایید.'
-                }
+            if offer.cash_amount != 0 and not valid_price(offer.cash_amount):
+                return {'success': False, 'error': 'مبلغ نامعتبر است.'}
+            swaps = list(offer.swap_players.select_for_update().order_by('pk'))
+            if any(p.team_id != buyer.id or p.loan_owner_team_id for p in swaps):
+                return {'success': False, 'error': 'مالک بازیکن معاوضه تغییر کرده است.'}
+            error = roster_error(buyer, [target_p], swaps)
+            if not error and swaps:
+                error = roster_error(seller, swaps, [target_p])
+            if error:
+                return {'success': False, 'error': error}
 
             if offer.offer_type in ['DIRECT_TRANSFER', 'SWAP']:
                 # Budget check for buyer
@@ -199,11 +207,13 @@ def accept_transfer_offer(offer_id, user_team_id):
                 if offer.cash_amount > 0:
                     res_b = process_atomic_wallet_update(buyer.id, -offer.cash_amount, 'BUDGET', 'TRANSFER_BUY', f"خرید {target_p.name}")
                     if not res_b.get('success'):
+                        transaction.set_rollback(True)
                         return {'success': False, 'error': res_b.get('error', 'خطا در کسر بودجه خریدار')}
                     tax_rate = Decimal('0.05')
                     net_seller_amount = offer.cash_amount * (Decimal('1.00') - tax_rate)
                     res_s = process_atomic_wallet_update(seller.id, net_seller_amount, 'BUDGET', 'TRANSFER_SELL', f"فروش {target_p.name} (با کسر ۵٪ مالیات)")
                     if not res_s.get('success'):
+                        transaction.set_rollback(True)
                         return {'success': False, 'error': res_s.get('error', 'خطا در افزایش بودجه فروشنده')}
                     
                 # Move target player to buyer
@@ -235,11 +245,13 @@ def accept_transfer_offer(offer_id, user_team_id):
                 if offer.cash_amount > 0:
                     res_b = process_atomic_wallet_update(buyer.id, -offer.cash_amount, 'BUDGET', 'LOAN_FEE', f"قرض {target_p.name}")
                     if not res_b.get('success'):
+                        transaction.set_rollback(True)
                         return {'success': False, 'error': res_b.get('error', 'خطا در کسر بودجه قرضی')}
                     tax_rate = Decimal('0.05')
                     net_seller_amount = offer.cash_amount * (Decimal('1.00') - tax_rate)
                     res_s = process_atomic_wallet_update(seller.id, net_seller_amount, 'BUDGET', 'LOAN_FEE_RECEIVED', f"انتقال قرضی {target_p.name} (با کسر ۵٪ مالیات)")
                     if not res_s.get('success'):
+                        transaction.set_rollback(True)
                         return {'success': False, 'error': res_s.get('error', 'خطا در افزایش بودجه قرض‌دهنده')}
                     
                 # Move target player for loan
@@ -280,6 +292,9 @@ def accept_transfer_offer(offer_id, user_team_id):
             ensure_team_starting_eleven(seller)
             ensure_team_starting_eleven(buyer)
             
+            TransferListing.objects.filter(
+                player_id__in=[target_p.pk, *(p.pk for p in swaps)], status='ACTIVE'
+            ).update(status='CANCELLED')
             # Log Transfer History for target player
             TransferHistory.objects.create(
                 player=offer.target_player,
@@ -401,7 +416,7 @@ def reject_transfer_offer(offer_id, user_team_id, rejection_reason=None):
 def release_player(player_id, user_team_id):
     try:
         with transaction.atomic():
-            player = Player.objects.filter(id=player_id, team__id=user_team_id).first()
+            player = Player.objects.select_for_update().filter(id=player_id, team_id=user_team_id).first()
             if not player:
                 return {'success': False, 'error': 'بازیکن یافت نشد یا متعلق به این تیم نیست.'}
             if player.loan_owner_team is not None:
@@ -412,6 +427,7 @@ def release_player(player_id, user_team_id):
             market_val = Decimal(str(player.market_value)) if (player.market_value and player.market_value > 0) else (player.wage * Decimal('50.0'))
             refund = market_val * Decimal('0.20')
             
+            TransferListing.objects.filter(player=player, status='ACTIVE').update(status='CANCELLED')
             player.team = None
             player.is_starting = False
             player.is_free_agent = True

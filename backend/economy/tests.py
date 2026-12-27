@@ -1,5 +1,5 @@
 from decimal import Decimal
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from unittest.mock import patch
 from teams.models import Team
 from economy.models import StorePackage, Transaction
@@ -15,6 +15,26 @@ class EconomyServicesTestCase(TestCase):
             price_irr=500000,
             is_active=True
         )
+
+    def test_approval_retry_credits_once(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from economy.models import PaymentRequest
+        from economy.views import AdminApprovePaymentView
+
+        admin = get_user_model().objects.create_user(username='reviewer', is_staff=True)
+        receipt = PaymentRequest.objects.create(
+            team=self.team, package=self.package, amount_irr=500000,
+            reward_amount=50, currency_type='BUDGET', status='PENDING_REVIEW',
+        )
+        for expected in (200, 400):
+            request = APIRequestFactory().post('/', {'action': 'approve'}, format='multipart')
+            force_authenticate(request, user=admin)
+            response = AdminApprovePaymentView.as_view()(request, payment_id=receipt.pk)
+            self.assertEqual(response.status_code, expected)
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.budget, Decimal('150'))
+        self.assertEqual(Transaction.objects.filter(team=self.team, transaction_type='STORE_PURCHASE').count(), 1)
 
     def test_atomic_wallet_update_deposit(self):
         result = process_atomic_wallet_update(self.team.id, Decimal('50.00'), 'BUDGET', 'MATCH_REWARD', 'Test Deposit')
@@ -242,3 +262,39 @@ class MassRewardGrantTestCase(TestCase):
 
         res = client.post('/api/economy/admin/mass-reward/', payload, format='json')
         self.assertEqual(res.status_code, 400)
+
+
+class ReceiptConcurrencyTests(TransactionTestCase):
+    def test_parallel_reviews_credit_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from django.contrib.auth import get_user_model
+        from django.db import connections, connection
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from economy.models import PaymentRequest
+        from economy.views import AdminApprovePaymentView
+
+        if connection.vendor == 'sqlite' and connection.is_in_memory_db():
+            self.skipTest('Requires independent database connections with a file or PostgreSQL')
+        admin = get_user_model().objects.create_user(username='reviewer_parallel', is_staff=True)
+        team = Team.objects.create(name='Parallel', budget=0)
+        receipt = PaymentRequest.objects.create(
+            team=team, amount_irr=100000, reward_amount=50,
+            currency_type='BUDGET', status='PENDING_REVIEW',
+        )
+        barrier = Barrier(2, timeout=10)
+
+        def approve(_):
+            try:
+                request = APIRequestFactory().post('/', {'action': 'approve'})
+                force_authenticate(request, user=admin)
+                barrier.wait()
+                return AdminApprovePaymentView.as_view()(request, payment_id=receipt.pk).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertCountEqual(executor.map(approve, range(2)), [200, 400])
+        team.refresh_from_db()
+        self.assertEqual(team.budget, 50)
+        self.assertEqual(Transaction.objects.filter(team=team, transaction_type='STORE_PURCHASE').count(), 1)

@@ -23,3 +23,9 @@ From `frontend/`, run `npm run build` followed by `npm run check:players`. Each 
 Use `python manage.py import_fc26_players --file path/to/roster.md` with a local Markdown table. Each row supplies the player name, age, overall, potential, position, club, contract, value and wage. Run imports against a disposable database first. The optional `--clear` flag deletes existing records.
 
 Running `python update_player_stats_safe.py` previews changes using the bundled statistics. Supply `--source DIRECTORY` to use different statistics and `--apply` only when ready to write. Set `VML_LOGO_DIR` before using the logo optimizer with external source artwork.
+
+## League and market regression checks
+
+Run `python manage.py test` from `backend/` and `node --test tests/cache.test.mjs` from `frontend/` after installing dependencies. The parallel receipt test uses separate connections and requires PostgreSQL or a file-backed SQLite test database. Django's default in-memory SQLite test runner skips that one case.
+
+Run `python manage.py migrate` before serving the new version. Migration 0007 checks existing market prices before adding the positive-price constraint. If the check fails, review listings with prices at or below zero and correct their prices before retrying. Migration 0008 synchronizes transfer log choices.

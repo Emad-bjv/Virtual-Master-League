@@ -160,29 +160,30 @@ class UploadReceiptView(views.APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        try:
-            payment_req = PaymentRequest.objects.get(
-                id=payment_id,
-                team=request.user.team
-            )
-        except PaymentRequest.DoesNotExist:
-            return Response(
-                {'error': 'درخواست پرداخت یافت نشد.'},
-                status=status.HTTP_404_NOT_FOUND
-            )
+        with db_transaction.atomic():
+            try:
+                payment_req = PaymentRequest.objects.select_for_update().get(
+                    id=payment_id,
+                    team=request.user.team
+                )
+            except PaymentRequest.DoesNotExist:
+                return Response(
+                    {'error': 'درخواست پرداخت یافت نشد.'},
+                    status=status.HTTP_404_NOT_FOUND
+                )
 
-        if payment_req.status not in ('AWAITING_RECEIPT', 'PENDING_REVIEW'):
-            return Response(
-                {'error': 'این درخواست قبلاً بررسی شده است.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            if payment_req.status not in ('AWAITING_RECEIPT', 'PENDING_REVIEW'):
+                return Response(
+                    {'error': 'این درخواست قبلاً بررسی شده است.'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
-        serializer = PaymentReceiptUploadSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+            serializer = PaymentReceiptUploadSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
 
-        payment_req.receipt_image = serializer.validated_data['receipt_image']
-        payment_req.status = 'PENDING_REVIEW'
-        payment_req.save(update_fields=['receipt_image', 'status'])
+            payment_req.receipt_image = serializer.validated_data['receipt_image']
+            payment_req.status = 'PENDING_REVIEW'
+            payment_req.save(update_fields=['receipt_image', 'status'])
 
         return Response({
             'message': 'رسید با موفقیت آپلود شد. در انتظار تایید ادمین.',
@@ -224,6 +225,7 @@ class AdminApprovePaymentView(views.APIView):
     """
     permission_classes = [IsAdminUser]
 
+    @db_transaction.atomic
     def post(self, request, payment_id):
         action = request.data.get('action')  # 'approve' or 'reject'
         admin_note = request.data.get('admin_note', '')
@@ -234,78 +236,60 @@ class AdminApprovePaymentView(views.APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            payment_req = PaymentRequest.objects.select_related('team', 'package').get(
-                id=payment_id
-            )
-        except PaymentRequest.DoesNotExist:
-            return Response(
-                {'error': 'درخواست پرداخت یافت نشد.'},
-                status=status.HTTP_404_NOT_FOUND
-            )
+        # Claim this receipt once, even when two reviewers submit simultaneously.
+        next_status = 'APPROVED' if action == 'approve' else 'REJECTED'
+        receipts = PaymentRequest.objects.filter(pk=payment_id)
+        updated = receipts.filter(status__in=['PENDING_REVIEW', 'AWAITING_RECEIPT']).update(
+            status=next_status, admin_note=admin_note, reviewed_at=timezone.now()
+        )
+        if not updated:
+            if not receipts.exists():
+                return Response({'error': 'درخواست پرداخت یافت نشد.'}, status=404)
+            return Response({'error': 'این درخواست قبلاً بررسی شده است.'}, status=400)
 
-        if payment_req.status not in ('PENDING_REVIEW', 'AWAITING_RECEIPT'):
-            return Response(
-                {'error': 'این درخواست قبلاً بررسی شده است.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        payment_req = receipts.get()
+        if action == 'reject':
+            return Response({'message': 'درخواست پرداخت رد شد.', 'admin_note': admin_note})
 
-        with db_transaction.atomic():
-            if action == 'approve':
-                payment_req.status = 'APPROVED'
-                payment_req.admin_note = admin_note
-                payment_req.reviewed_at = timezone.now()
-                payment_req.save(update_fields=['status', 'admin_note', 'reviewed_at'])
+        # Credit virtual dollars or gems to team (including bonus)
+        team = Team.objects.select_for_update().get(pk=payment_req.team_id)
+        base_amt = payment_req.reward_amount or payment_req.usd_amount or Decimal('0.00')
+        bonus_amt = payment_req.bonus_amount or Decimal('0.00')
+        total_reward_amt = base_amt + bonus_amt
+        currency_type = payment_req.currency_type or (payment_req.package.currency_type if payment_req.package else 'BUDGET')
 
-                # Credit virtual dollars or gems to team (including bonus)
-                team = payment_req.team
-                base_amt = payment_req.reward_amount or payment_req.usd_amount or Decimal('0.00')
-                bonus_amt = payment_req.bonus_amount or Decimal('0.00')
-                total_reward_amt = base_amt + bonus_amt
-                currency_type = payment_req.currency_type or (payment_req.package.currency_type if payment_req.package else 'BUDGET')
-
-                if currency_type == 'GEMS':
-                    team.gems += int(total_reward_amt)
-                    team.save(update_fields=['gems'])
-                    if bonus_amt > 0:
-                        reward_desc = f"{int(total_reward_amt)} جم (شامل {int(bonus_amt)} جم پاداش هدیه)"
-                    else:
-                        reward_desc = f"{int(total_reward_amt)} جم"
-                else:
-                    team.budget += total_reward_amt
-                    team.save(update_fields=['budget'])
-                    if bonus_amt > 0:
-                        reward_desc = f"{total_reward_amt} دلار مجازی (شامل {bonus_amt} دلار پاداش هدیه)"
-                    else:
-                        reward_desc = f"{total_reward_amt} دلار مجازی"
-
-                # Create transaction record
-                bonus_text = f" (+{bonus_amt} هدیه)" if bonus_amt > 0 else ""
-                Transaction.objects.create(
-                    team=team,
-                    currency=currency_type,
-                    amount=total_reward_amt,
-                    amount_irr=payment_req.amount_irr,
-                    transaction_type='STORE_PURCHASE',
-                    status='SUCCESS',
-                    description=f"خرید بسته {payment_req.package.name if payment_req.package else 'نامشخص'}{bonus_text} - کارت به کارت - تایید ادمین"
-                )
-
-                return Response({
-                    'message': f'پرداخت تایید شد. {reward_desc} به تیم {team.name} اضافه شد.',
-                    'new_budget': str(team.budget),
-                    'new_gems': team.gems
-                })
+        if currency_type == 'GEMS':
+            team.gems += int(total_reward_amt)
+            team.save(update_fields=['gems'])
+            if bonus_amt > 0:
+                reward_desc = f"{int(total_reward_amt)} جم (شامل {int(bonus_amt)} جم پاداش هدیه)"
             else:
-                payment_req.status = 'REJECTED'
-                payment_req.admin_note = admin_note
-                payment_req.reviewed_at = timezone.now()
-                payment_req.save(update_fields=['status', 'admin_note', 'reviewed_at'])
+                reward_desc = f"{int(total_reward_amt)} جم"
+        else:
+            team.budget += total_reward_amt
+            team.save(update_fields=['budget'])
+            if bonus_amt > 0:
+                reward_desc = f"{total_reward_amt} دلار مجازی (شامل {bonus_amt} دلار پاداش هدیه)"
+            else:
+                reward_desc = f"{total_reward_amt} دلار مجازی"
 
-                return Response({
-                    'message': 'درخواست پرداخت رد شد.',
-                    'admin_note': admin_note
-                })
+        # Create transaction record
+        bonus_text = f" (+{bonus_amt} هدیه)" if bonus_amt > 0 else ""
+        Transaction.objects.create(
+            team=team,
+            currency=currency_type,
+            amount=total_reward_amt,
+            amount_irr=payment_req.amount_irr,
+            transaction_type='STORE_PURCHASE',
+            status='SUCCESS',
+            description=f"خرید بسته {payment_req.package.name if payment_req.package else 'نامشخص'}{bonus_text} - کارت به کارت - تایید ادمین"
+        )
+
+        return Response({
+            'message': f'پرداخت تایید شد. {reward_desc} به تیم {team.name} اضافه شد.',
+            'new_budget': str(team.budget),
+            'new_gems': team.gems
+        })
 
 
 class TransactionHistoryView(generics.ListAPIView):

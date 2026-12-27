@@ -162,21 +162,22 @@ def auto_advance_battle_royale_match(sender, instance, **kwargs):
                 return
 
             res = advance_battle_royale_winner(match)
+            instance.advance_result = res
+            if not res.get('success'):
+                transaction.set_rollback(True)
+                return
+            instance.standings_processed = True
 
             match.standings_processed = True
             match.save(update_fields=['standings_processed'])
 
-            # Broadcast update event if realtime is available
-            try:
-                from realtime.events import broadcast_global_event
-                broadcast_global_event('battle_royale_bracket_updated', {
-                    'tournament_id': match.tournament_id,
-                    'match_id': match.id,
-                    'result': res
-                })
-            except Exception:
-                pass
+            from realtime.events import broadcast_global_event
+            transaction.on_commit(lambda: broadcast_global_event('battle_royale_bracket_updated', {
+                'tournament_id': match.tournament_id,
+                'match_id': match.id,
+                'result': res
+            }), robust=True)
     except Exception as e:
         import logging
+        instance.advance_result = {"success": False, "error": "Bracket update failed"}
         logging.getLogger(__name__).error(f"[Signal] Battle Royale auto-advance failed for match {instance.id}: {e}")
-

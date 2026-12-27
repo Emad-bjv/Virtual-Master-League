@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -375,7 +375,9 @@ export default function AdminTournamentHub({ onNotification, onOpenRefereeRoom }
   };
 
   // Initial Fetch with full parallelism and zero-redundancy dependency
+  const loadVersion = useRef(0);
   const loadData = useCallback(async (forceRefresh = false) => {
+    const version = ++loadVersion.current;
     if (forceRefresh) {
       clearApiCache('/matches/');
     }
@@ -401,6 +403,7 @@ export default function AdminTournamentHub({ onNotification, onOpenRefereeRoom }
         adminApi.getLeagueInfo().catch(() => ({ data: null })),
       ]);
 
+      if (version !== loadVersion.current) return;
       const rawTeams = Array.isArray(teamsRes.data) ? teamsRes.data : (teamsRes.data?.results || []);
       const loadedTeams = Array.isArray(rawTeams) ? rawTeams : [];
       const activeIds = loadedTeams.filter(t => t.is_active !== false).map(t => t.id);
@@ -452,9 +455,10 @@ export default function AdminTournamentHub({ onNotification, onOpenRefereeRoom }
         });
       }
     } catch (err) {
+      if (version !== loadVersion.current) return;
       console.error('Error loading tournament hub data:', err);
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, []);
 
@@ -713,14 +717,17 @@ export default function AdminTournamentHub({ onNotification, onOpenRefereeRoom }
     }
   };
 
-  // Handle Complete League Reset (Purge all fixtures and standings)
   const handleResetLeague = async () => {
-    const confirmMsg = `⚠️ هشدار مهم:\nآیا از پاک‌سازی کامل تمام مسابقات لیگ و صفر کردن جدول رده‌بندی اطمینان دارید؟\n\nتمامی بازی‌های ساخته‌شده، نتایج و رکوردهای لیگ حذف خواهند شد و سیستم به صورت کاملاً خام آماده ساخت مجدد تحویل داده می‌شود.`;
+    if (!leagueInfo?.id) {
+      notify('ابتدا لیگ مورد نظر را انتخاب کنید.', 'error');
+      return;
+    }
+    const confirmMsg = `مسابقات و جدول لیگ «${leagueInfo.name}» پاک شوند؟`;
     if (!window.confirm(confirmMsg)) return;
 
     setActionLoading(true);
     try {
-      const res = await adminApi.resetLeague({});
+      const res = await adminApi.resetLeague({ league_id: leagueInfo.id });
       notify(res.data?.message || 'تمامی مسابقات لیگ با موفقیت پاک‌سازی شدند و سیستم به حالت خام بازگشت.', 'success');
       setSelectedGameweek('هفته ۱');
       try {

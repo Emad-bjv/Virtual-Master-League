@@ -86,8 +86,13 @@ def generate_league_fixtures(
     halves = [1, 2] if is_double_round_robin else [1]
 
     with transaction.atomic():
+        tournament = Tournament.objects.select_for_update().get(pk=tournament.pk)
+        existing = Match.objects.filter(tournament=tournament)
         if clear_existing:
-            Match.objects.filter(tournament=tournament).delete()
+            existing.delete()
+            LeagueStanding.objects.filter(tournament=tournament).delete()
+        elif existing.exists():
+            return existing.count()
 
         # Initialize or ensure LeagueStandings for all participating teams
         for t in team_list:
@@ -268,9 +273,9 @@ def ensure_league_and_fixtures(tournament_name="مستر لیگ مجازی", sta
     )
 
     tournament, _ = Tournament.objects.get_or_create(
-        name=tournament_name,
+        name=tournament_name, season=season,
         tournament_type='LEAGUE',
-        defaults={'season': season, 'is_active': True}
+        defaults={'is_active': True}
     )
 
     teams = Team.objects.all().order_by('id')

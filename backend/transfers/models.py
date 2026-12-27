@@ -43,6 +43,9 @@ class TransferListing(models.Model):
     expires_at = models.DateTimeField(null=True, blank=True, verbose_name="تاریخ انقضا")
 
     class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(price_usd__gt=0), name='positive_listing_price'),
+        ]
         verbose_name = "آگهی نقل و انتقال"
         verbose_name_plural = "آگهی‌های نقل و انتقالات"
         ordering = ['-created_at']

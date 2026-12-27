@@ -33,10 +33,12 @@ export const cachedGet = async (url, config = {}, ttlMs = 25000) => {
   }
 
   const promise = api.get(url, config).then((res) => {
-    requestCache.set(cacheKey, { timestamp: Date.now(), promise: Promise.resolve(res) });
+    if (requestCache.get(cacheKey)?.promise === promise) {
+      requestCache.set(cacheKey, { timestamp: Date.now(), promise: Promise.resolve(res) });
+    }
     return res;
   }).catch((err) => {
-    requestCache.delete(cacheKey);
+    if (requestCache.get(cacheKey)?.promise === promise) requestCache.delete(cacheKey);
     return Promise.reject(err);
   });
 

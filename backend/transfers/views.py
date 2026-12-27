@@ -1,3 +1,5 @@
+from django.utils import timezone
+from django.db.models import F
 from decimal import Decimal
 from rest_framework import generics, status, views
 from rest_framework.response import Response
@@ -7,7 +9,7 @@ from django.db.models import Q
 from .models import TransferListing, TransferHistory, TransferOffer, TransferLog
 from .negotiation_services import create_transfer_offer, accept_transfer_offer, reject_transfer_offer, release_player
 from .services import (
-    list_player_for_sale,
+    valid_price, roster_error, list_player_for_sale,
     buy_player_direct,
     place_bid,
     finalize_auction,
@@ -24,7 +26,10 @@ class TransferMarketListView(generics.ListAPIView):
     serializer_class = TransferListingSerializer
 
     def get_queryset(self):
-        queryset = TransferListing.objects.filter(status='ACTIVE').select_related(
+        queryset = TransferListing.objects.filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()),
+            status='ACTIVE', player__team_id=F('seller_team_id'), price_usd__gt=0
+        ).select_related(
             'player', 'seller_team', 'highest_bidder'
         )
         position = self.request.query_params.get('position')
@@ -57,7 +62,7 @@ class CreateListingView(views.APIView):
         price_usd = request.data.get('price_usd')
         listing_type = request.data.get('listing_type', 'FIXED_PRICE')
 
-        if not player_id or not price_usd:
+        if not player_id or not valid_price(price_usd):
             return Response({'error': 'player_id and price_usd are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         result = list_player_for_sale(
@@ -120,7 +125,7 @@ class PlaceBidView(views.APIView):
         # Accept both so the market UI and API clients stay compatible.
         bid_amount = request.data.get('bid_amount') or request.data.get('amount_usd')
 
-        if not listing_id or not bid_amount:
+        if not listing_id or not valid_price(bid_amount):
             return Response({'error': 'listing_id and bid_amount are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         result = place_bid(
@@ -365,14 +370,6 @@ class SignFreeAgentAPIView(views.APIView):
             ban_date = user_team.transfer_ban_until.strftime("%Y/%m/%d %H:%M") if user_team.transfer_ban_until else "مدت نامعلوم"
             return Response({'error': f'باشگاه شما به دلیل رای کمیته انضباطی تا {ban_date} از جذب بازیکن محروم است.'}, status=status.HTTP_400_BAD_REQUEST)
             
-        player = Player.objects.filter(id=pk, team__isnull=True).first()
-        if not player:
-            return Response({'error': 'این بازیکن یافت نشد یا دیگر بازیکن آزاد نیست.'}, status=status.HTTP_404_NOT_FOUND)
-            
-        signing_fee = Decimal(str(player.market_value if player.market_value > 0 else player.wage * Decimal('50.0')))
-        if user_team.budget < signing_fee:
-            return Response({'error': f'بودجه باشگاه ({float(user_team.budget):,.0f} $) برای جذب این بازیکن آزاد ({float(signing_fee):,.0f} $) کافی نیست.'}, status=status.HTTP_400_BAD_REQUEST)
-            
         from django.db import transaction
         from economy.services import process_atomic_wallet_update
         from realtime.events import notify_admin
@@ -380,7 +377,23 @@ class SignFreeAgentAPIView(views.APIView):
         from .negotiation_services import ensure_team_starting_eleven
 
         with transaction.atomic():
-            process_atomic_wallet_update(user_team.id, -signing_fee, 'BUDGET', 'FREE_AGENT_SIGNING', f"جذب بازیکن آزاد {player.name}")
+            user_team = Team.objects.select_for_update().get(pk=user_team.pk)
+            player = Player.objects.select_for_update().filter(id=pk, team__isnull=True).first()
+            if not player:
+                return Response({'error': 'این بازیکن یافت نشد یا دیگر بازیکن آزاد نیست.'}, status=status.HTTP_404_NOT_FOUND)
+
+            signing_fee = Decimal(str(player.market_value if player.market_value > 0 else player.wage * Decimal('50.0')))
+            if user_team.budget < signing_fee:
+                return Response({'error': f'بودجه باشگاه ({float(user_team.budget):,.0f} $) برای جذب این بازیکن آزاد ({float(signing_fee):,.0f} $) کافی نیست.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            error = roster_error(user_team, [player])
+            if error:
+                return Response({'error': error}, status=400)
+            debit = process_atomic_wallet_update(user_team.id, -signing_fee, 'BUDGET', 'FREE_AGENT_SIGNING', f"جذب بازیکن آزاد {player.name}")
+            if not debit.get('success'):
+                transaction.set_rollback(True)
+                return Response({'error': debit.get('error', 'Payment failed')}, status=400)
+            TransferListing.objects.filter(player=player, status='ACTIVE').update(status='CANCELLED')
             player.team = user_team
             player.is_free_agent = False
             player.pes_transfer_applied = False

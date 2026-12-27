@@ -16,36 +16,62 @@ def check_wage_cap_compliance(team: Team, incoming_player: Player) -> dict:
         {'compliant': True} if the addition is allowed.
         {'compliant': False, 'error': '...'} if it would exceed the cap.
     """
-    current_total_wage = team.players.aggregate(total=Sum('wage'))['total'] or Decimal('0.00')
-    current_total_wage = Decimal(str(current_total_wage))
-    player_wage = Decimal(str(incoming_player.wage or '0.00'))
-    projected_total = current_total_wage + player_wage
-    wage_cap = Decimal(str(team.wage_cap or '10000.00'))
-    if projected_total > wage_cap:
-        return {
-            'compliant': False,
-            'error': (
-                f"افزودن این بازیکن از سقف دستمزد تیم عبور می‌کند. "
-                f"سقف دستمزد: {team.wage_cap}, "
-                f"دستمزد فعلی تیم: {current_total_wage}, "
-                f"دستمزد این بازیکن: {incoming_player.wage}."
-            )
-        }
-    return {'compliant': True}
+    error = roster_error(team, [incoming_player], check_size=False)
+    return {'compliant': False, 'error': error} if error else {'compliant': True}
 
 
+def valid_price(value):
+    try:
+        amount = Decimal(str(value))
+        return (amount.is_finite() and 0 < amount < Decimal('10000000000')
+                and amount == amount.quantize(Decimal('0.01')))
+    except (ArithmeticError, ValueError, TypeError):
+        return False
+
+
+def roster_error(team, incoming, outgoing=(), *, check_size=True):
+    remaining = team.players.exclude(pk__in=[player.pk for player in outgoing])
+    if check_size and remaining.count() + len(incoming) > team.max_squad_size:
+        return 'ظرفیت تیم تکمیل است.'
+    wages = remaining.aggregate(total=Sum('wage'))['total'] or Decimal('0')
+    cap = team.wage_cap if team.wage_cap is not None else Decimal('10000')
+    if wages + sum(player.wage or 0 for player in incoming) > cap:
+        return 'سقف دستمزد تیم رعایت نشده است.'
+    return None
+
+
+def listing_error(listing, settling=False):
+    if not valid_price(listing.price_usd):
+        return 'قیمت نامعتبر است.'
+    player = Player.objects.select_for_update().get(pk=listing.player_id)
+    if player.team_id != listing.seller_team_id or player.loan_owner_team_id:
+        return 'مالک بازیکن تغییر کرده است.'
+    listing.player = player
+    if not settling and listing.expires_at and listing.expires_at <= timezone.now():
+        return 'مهلت آگهی تمام شده است.'
+    return None
+
+
+@transaction.atomic
 def list_player_for_sale(team_id: int, player_id: int, price_usd: Decimal, listing_type: str = 'FIXED_PRICE') -> dict:
     """
     Lists a player on the transfer market.
     """
     try:
+        if listing_type not in dict(TransferListing.LISTING_TYPES):
+            return {'success': False, 'error': 'نوع آگهی نامعتبر است.'}
+        if not valid_price(price_usd):
+            return {'success': False, 'error': 'قیمت نامعتبر است.'}
+        price_usd = Decimal(str(price_usd))
         team = Team.objects.get(id=team_id)
-        player = Player.objects.get(id=player_id, team=team)
+        player = Player.objects.select_for_update().get(id=player_id, team=team)
     except Team.DoesNotExist:
         return {'success': False, 'error': 'تیم یافت نشد.'}
     except Player.DoesNotExist:
         return {'success': False, 'error': 'بازیکن یافت نشد یا متعلق به این تیم نیست.'}
 
+    if player.loan_owner_team_id:
+        return {'success': False, 'error': 'بازیکن قرضی قابل فروش نیست.'}
     if not getattr(team, 'is_active', True):
         return {'success': False, 'error': 'تیم شما در حال حاضر توسط مدیریت غیرفعال شده است و امکان فعالیت در نقل‌وانتقالات را ندارد.'}
 
@@ -53,6 +79,7 @@ def list_player_for_sale(team_id: int, player_id: int, price_usd: Decimal, listi
         ban_date = team.transfer_ban_until.strftime("%Y/%m/%d %H:%M") if team.transfer_ban_until else "مدت نامعلوم"
         return {'success': False, 'error': f'باشگاه شما به دلیل رای کمیته انضباطی تا {ban_date} از هرگونه فعالیت در نقل‌وانتقالات محروم است.'}
 
+    TransferListing.objects.filter(player=player, status='ACTIVE', expires_at__lte=timezone.now()).update(status='EXPIRED')
     if TransferListing.objects.filter(player=player, status='ACTIVE').exists():
         return {'success': False, 'error': 'این بازیکن در حال حاضر آگهی فعال در نقل‌وانتقالات دارد.'}
 
@@ -74,7 +101,7 @@ def list_player_for_sale(team_id: int, player_id: int, price_usd: Decimal, listi
 
 def buy_player_direct(buyer_team_id: int, listing_id: int) -> dict:
     """
-    Direct purchase of a fixed-price listing with atomic locking and 25-player cap check.
+    Direct purchase of a fixed-price listing with atomic settlement and roster checks.
     """
     with transaction.atomic():
         try:
@@ -85,6 +112,10 @@ def buy_player_direct(buyer_team_id: int, listing_id: int) -> dict:
             return {'success': False, 'error': 'آگهی یافت نشد یا منقضی/فروخته شده است.'}
         except Team.DoesNotExist:
             return {'success': False, 'error': 'تیم خریدار یا فروشنده یافت نشد.'}
+
+        error = listing_error(listing)
+        if error:
+            return {'success': False, 'error': error}
 
         if listing.listing_type != 'FIXED_PRICE':
             return {'success': False, 'error': 'این آگهی از نوع قیمت مقطوع نیست و باید در مزایده شرکت کنید.'}
@@ -107,17 +138,9 @@ def buy_player_direct(buyer_team_id: int, listing_id: int) -> dict:
             return {'success': False, 'error': 'تیم بدون مربی (سرپرستی) مجاز به خرید یا خرج بودجه نیست.'}
 
         # Check buyer roster limit (dynamic 25-32 players based on training camp)
-        max_squad = buyer.max_squad_size
-        if buyer.players.count() >= max_squad:
-            return {
-                'success': False,
-                'error': f'تیم شما حداکثر ظرفیت مجاز ({max_squad} بازیکن) را دارد. با ارتقای کمپ تمرینی می‌توانید ظرفیت را تا ۳۲ نفر افزایش دهید.'
-            }
-
-        # Check wage cap compliance
-        wage_check = check_wage_cap_compliance(buyer, listing.player)
-        if not wage_check['compliant']:
-            return {'success': False, 'error': wage_check['error']}
+        error = roster_error(buyer, [listing.player])
+        if error:
+            return {'success': False, 'error': error}
 
         price = listing.price_usd
 
@@ -130,19 +153,23 @@ def buy_player_direct(buyer_team_id: int, listing_id: int) -> dict:
             description=f"خرید مستقیم بازیکن {listing.player.name}"
         )
         if not deduct_res['success']:
+            transaction.set_rollback(True)
             return {'success': False, 'error': f"خرید ناموفق: {deduct_res.get('error')}"}
 
         # Add budget to seller (with 5% transfer tax)
         tax_rate = Decimal('0.05')
         net_seller_amount = price * (Decimal('1.00') - tax_rate)
 
-        process_atomic_wallet_update(
+        credit = process_atomic_wallet_update(
             team_id=seller.id,
             amount=net_seller_amount,
             currency='BUDGET',
             transaction_type='DEPOSIT',
             description=f"فروش بازیکن {listing.player.name} (با کسر ۵٪ مالیات)"
         )
+        if not credit.get('success'):
+            transaction.set_rollback(True)
+            return {'success': False, 'error': credit.get('error', 'Settlement failed')}
 
         # Transfer player ownership
         player = listing.player
@@ -193,6 +220,10 @@ def place_bid(bidder_team_id: int, listing_id: int, bid_amount: Decimal) -> dict
         except Team.DoesNotExist:
             return {'success': False, 'error': 'تیم یافت نشد.'}
 
+        error = listing_error(listing)
+        if error:
+            return {'success': False, 'error': error}
+
         if listing.listing_type != 'AUCTION':
             return {'success': False, 'error': 'این آگهی مزایده نیست.'}
 
@@ -209,6 +240,9 @@ def place_bid(bidder_team_id: int, listing_id: int, bid_amount: Decimal) -> dict
         if bidder.manager is None:
             return {'success': False, 'error': 'تیم بدون مربی (سرپرستی) مجاز به پیشنهاد قیمت نیست.'}
 
+        if not valid_price(bid_amount):
+            return {'success': False, 'error': 'مبلغ نامعتبر است.'}
+        bid_amount = Decimal(str(bid_amount))
         if bidder.budget < bid_amount:
             return {'success': False, 'error': 'موجودی شما کمتر از مبلغ پیشنهاد است.'}
 
@@ -246,31 +280,30 @@ def finalize_auction(listing_id: int) -> dict:
         except TransferListing.DoesNotExist:
             return {'success': False, 'error': 'آگهی فعال مزایده یافت نشد.'}
 
+        error = listing_error(listing, settling=True)
+        if error:
+            return {'success': False, 'error': error}
+
         if listing.listing_type != 'AUCTION':
             return {'success': False, 'error': 'این آگهی مزایده نیست.'}
 
-        buyer = listing.highest_bidder
-        seller = listing.seller_team
+        buyer = Team.objects.select_for_update().filter(pk=listing.highest_bidder_id).first()
+        seller = Team.objects.select_for_update().get(pk=listing.seller_team_id)
 
         if not buyer:
             listing.status = 'EXPIRED'
             listing.save(update_fields=['status'])
             return {'success': True, 'message': 'مزایده بدون پیشنهاد دهنده منقضی شد.'}
 
-        max_squad = buyer.max_squad_size
-        if buyer.players.count() >= max_squad:
+        error = roster_error(buyer, [listing.player])
+        if error:
             listing.status = 'EXPIRED'
             listing.save(update_fields=['status'])
-            return {'success': False, 'error': f'تیم خریدار به حداکثر ظرفیت ({max_squad} بازیکن) رسیده است. مزایده لغو شد.'}
-
-        # Check wage cap compliance
-        wage_check = check_wage_cap_compliance(buyer, listing.player)
-        if not wage_check['compliant']:
-            listing.status = 'EXPIRED'
-            listing.save(update_fields=['status'])
-            return {'success': False, 'error': wage_check['error']}
+            return {'success': False, 'error': error}
 
         price = listing.highest_bid
+        if not valid_price(price) or price <= listing.price_usd:
+            return {'success': False, 'error': 'مبلغ مزایده نامعتبر است.'}
 
         # Deduct from buyer
         deduct_res = process_atomic_wallet_update(
@@ -281,6 +314,7 @@ def finalize_auction(listing_id: int) -> dict:
             description=f"برنده مزایده بازیکن {listing.player.name}"
         )
         if not deduct_res['success']:
+            transaction.set_rollback(True)
             listing.status = 'EXPIRED'
             listing.save(update_fields=['status'])
             return {'success': False, 'error': f"موجودی برنده مزایده ناکافی بود: {deduct_res.get('error')}"}
@@ -289,13 +323,16 @@ def finalize_auction(listing_id: int) -> dict:
         tax_rate = Decimal('0.05')
         net_seller_amount = price * (Decimal('1.00') - tax_rate)
 
-        process_atomic_wallet_update(
+        credit = process_atomic_wallet_update(
             team_id=seller.id,
             amount=net_seller_amount,
             currency='BUDGET',
             transaction_type='DEPOSIT',
             description=f"فروش مزایده‌ای بازیکن {listing.player.name} (با کسر ۵٪ مالیات)"
         )
+        if not credit.get('success'):
+            transaction.set_rollback(True)
+            return {'success': False, 'error': credit.get('error', 'Settlement failed')}
 
         player = listing.player
         player.team = buyer
@@ -326,33 +363,35 @@ def finalize_auction(listing_id: int) -> dict:
         }
 
 
+@transaction.atomic
 def auto_release_overflow_players(team_id: int) -> dict:
     """
-    Automatically releases players to free agency if team size exceeds 25 players.
+    Automatically releases players to free agency if team size exceeds camp capacity.
     Releases lowest overall players first.
     """
     try:
-        team = Team.objects.get(id=team_id)
+        team = Team.objects.select_for_update().get(id=team_id)
     except Team.DoesNotExist:
         return {'success': False, 'error': 'تیم یافت نشد.'}
 
-    players = team.players.all()
-    total_count = players.count()
+    players = list(team.players.select_for_update().order_by('pk'))
+    total_count = len(players)
 
-    if total_count <= 25:
-        return {'success': True, 'released_count': 0, 'message': 'تیم در حد مجاز (۲۵ یا کمتر) است.'}
+    if total_count <= team.max_squad_size:
+        return {'success': True, 'released_count': 0, 'message': 'تیم در حد مجاز است.'}
 
     sorted_players = sorted(
-        list(players),
+        players,
         key=lambda p: p.overall + (p.potential_ovr / 2.0) - (p.age * 2.0)
     )
 
-    overflow_count = total_count - 25
+    overflow_count = total_count - team.max_squad_size
     released_players = sorted_players[:overflow_count]
 
     released_names = []
     with transaction.atomic():
         for player in released_players:
+            TransferListing.objects.filter(player=player, status='ACTIVE').update(status='CANCELLED')
             released_names.append(player.name)
             player.team = None
             player.save(update_fields=['team'])
