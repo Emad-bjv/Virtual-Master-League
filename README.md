@@ -1,30 +1,44 @@
 # Virtual Master League
 
-A football management platform that connects season scheduling, team management, player transfers and league standings. A Django backend serves the web client and supports real-time updates. Capacitor packages the client for Android.
+I built Virtual Master League to run football competitions from the first draw to the final standings. Managers can organize squads, negotiate transfers and follow matches through a web client that also runs on Android via Capacitor.
 
-## Inside the fixture engine
+**Stack** · Python, Django REST Framework, React, PostgreSQL, Redis, Celery and Django Channels
 
-The [fixture engine](backend/matches/fixture_engine.py) starts with active teams, shuffles the draw and rotates pairings around a fixed position. For an odd number of teams, one team sits out each round. A second leg reverses home and away assignments.
+## How the fixture engine handles an odd team count
 
-| Teams | Matches per round | Rounds with return leg | Total matches |
+With five teams, each round has two matches and one team on a bye. A double round robin needs ten rounds, with every team playing four games at home and four away.
+
+The [fixture engine](backend/matches/fixture_engine.py) shuffles active teams and adds an empty slot for an odd team count. It keeps one position fixed and rotates the others. A pairing with the empty slot gives that team a bye. The return leg swaps home and away.
+
+| Active teams | Matches per round | Rounds with return leg | Total matches |
 | ---: | ---: | ---: | ---: |
 | 5 | 2 | 10 | 20 |
 | 8 | 4 | 14 | 56 |
 | 16 | 8 | 30 | 240 |
 
-The calendar can reserve days for knockout fixtures. With daily rounds and a cup break every six rounds, a league starting on September 1 plays round six on September 6, leaves September 7 open for the cup and resumes on September 8.
+The calendar also reserves time for [cup fixtures](backend/matches/cup_engine.py). With daily rounds and a cup break every six rounds, a league starting on September 1 plays round six on September 6, leaves September 7 open for the cup and resumes on September 8.
 
-## Code guide
+## Follow a season through the code
 
-| Component | Responsibility |
+| Workflow | Where to look |
 | --- | --- |
-| [Competitions](backend/matches/) | Fixtures, cup draws, match records and standings |
-| [Teams](backend/teams/) | Team and squad management |
-| [Transfers](backend/transfers/) | Player movement and transfer workflows |
-| [Economy](backend/economy/) | In-game financial operations |
-| [Real-time services](backend/realtime/) | Live communication with connected clients |
-| [Web client](frontend/) | User interface and mobile packaging |
+| Register teams and manage squads | [Teams](backend/teams/) and [player transfers](backend/transfers/) |
+| Schedule matches and record results | [Fixture generation](backend/matches/fixture_engine.py) and [competition models](backend/matches/models.py) |
+| Follow a live match | [WebSocket consumers](backend/realtime/consumers.py) and [match controls](backend/matches/views.py) |
+| Review the table | [League standings in React](frontend/src/components/team/LeagueStandingsTable.jsx) |
+| Track club finances | [Economy services](backend/economy/services.py) |
 
-## Architecture and verification
+## Verify the implementation
 
-Django REST Framework provides the API. PostgreSQL stores league state, while Redis and Celery support asynchronous work. The repository includes [integration tests](backend/integration_tests/), [load-test scenarios](backend/load_tests/) and an [Android build workflow](.github/workflows/build-apk.yml).
+From `backend/`, use an isolated Python environment with [backend dependencies](backend/requirements.txt) installed. Use [the example configuration](backend/.env.example) with local development values. The [Django test configuration](backend/config/settings.py) selects SQLite for the test command. Live messaging uses Redis.
+
+```sh
+python manage.py test matches.tests.CupEngineTestCase
+python manage.py test integration_tests.test_full_match_cycle
+```
+
+The [cup tests](backend/matches/tests.py) cover bracket generation and progression after penalties. The [match integration test](backend/integration_tests/test_full_match_cycle.py) checks that the final score updates the table and the club budget. [Load scenarios](backend/load_tests/) are available separately.
+
+## Web and Android
+
+From [frontend/](frontend/package.json), run `npm ci` and `npm run dev` to start Vite with a configured backend. Run `npm run build` to check the production bundle. The [Android workflow](.github/workflows/build-apk.yml) shows how the web client is packaged for mobile.
